@@ -1,5 +1,6 @@
 # Indexes the arbitrator's rulings into the rulings corpus with `arbot index`,
-# and commits the new corpus files and index back to the repository.
+# and commits the new corpus files and index back to the repository as the
+# Arbitration GitHub App, whose commits GitHub signs.
 name: index
 
 on:
@@ -21,8 +22,6 @@ jobs:
     environment: ${{ github.ref_name == 'main' && 'corpus-index-main' || null }}
     steps:
       - uses: actions/checkout@v5
-        with:
-          ssh-key: ${{ secrets.CORPUS_BOT_SSH_KEY }}
 
       - uses: actions/setup-go@v7
         with:
@@ -49,15 +48,72 @@ jobs:
       - name: Show Changes
         run: git add --intent-to-add corpus/ && git diff corpus/
 
-      # Commit the new corpus files and the index back to the repo. Only commit on
-      # main, so that the workflow can be tested on other branches without pushing
-      # to them.
+      # Create an installation token of the Arbitration GitHub App that can write
+      # the repository's contents. Only on main, whose environment has the app's
+      # ID and private key.
+      - name: Create App Token
+        id: app-token
+        if: ${{ github.ref_name == 'main' }}
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.ARBITRATION_APP_ID || secrets.ARBITRATION_APP_ID }}
+          private-key: ${{ secrets.ARBITRATION_APP_KEY }}
+          permission-contents: write
+
+      # Commit the new corpus files and the index back to the repo with the
+      # GraphQL `createCommitOnBranch` mutation, which GitHub signs, unlike a
+      # push. Only commit on main, so that the workflow can be tested on other
+      # branches without pushing to them. The commit goes on the branch's latest
+      # head, and the mutation fails if the branch moves before it lands, or if
+      # the corpus changed on the branch since the checkout, rather than
+      # overwrite those changes.
       - name: Commit Changes
         if: ${{ github.ref_name == 'main' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BRANCH: ${{ github.ref_name }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
           git add corpus/
-          git diff --staged --quiet || git commit -m "chore: index rulings"
-          git pull --rebase origin ${{ github.ref_name }}
-          git push
+          if git diff --staged --quiet; then
+            echo "No new rulings to commit."
+            exit 0
+          fi
+
+          git fetch --no-tags --depth=1 origin "$BRANCH"
+          head=$(git rev-parse FETCH_HEAD)
+          if ! git diff --quiet HEAD "$head" -- corpus/; then
+            echo "::error::corpus/ changed on $BRANCH during the run; run the workflow again."
+            exit 1
+          fi
+
+          # The file changes, with the contents of added and modified files in
+          # base64, as `createCommitOnBranch` takes them.
+          git diff --staged --name-only --no-renames --diff-filter=d -z \
+            | while IFS= read -r -d '' path; do
+                jq -n --arg path "$path" --rawfile contents <(base64 -w0 "$path") \
+                  '{path: $path, contents: $contents}'
+              done \
+            | jq -s . >"$RUNNER_TEMP/additions.json"
+          git diff --staged --name-only --no-renames --diff-filter=D -z \
+            | jq -Rs 'split("\u0000") | map(select(. != "") | {path: .})' \
+              >"$RUNNER_TEMP/deletions.json"
+
+          jq -n \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg branch "$BRANCH" \
+            --arg head "$head" \
+            --slurpfile additions "$RUNNER_TEMP/additions.json" \
+            --slurpfile deletions "$RUNNER_TEMP/deletions.json" \
+            '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { url } } }",
+              variables: {
+                input: {
+                  branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+                  expectedHeadOid: $head,
+                  message: {headline: "chore: index rulings"},
+                  fileChanges: {additions: $additions[0], deletions: $deletions[0]}
+                }
+              }
+            }' >"$RUNNER_TEMP/request.json"
+          gh api graphql --input "$RUNNER_TEMP/request.json" \
+            --jq '.data.createCommitOnBranch.commit.url'
