@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/safe-research/safenet-arbitration-bot/internal/ethrpc"
 	"github.com/safe-research/safenet-arbitration-bot/internal/httpretry"
@@ -32,7 +33,8 @@ var (
 type chain struct {
 	logs []ethrpc.Log
 	// nonce is the Safe's nonce at the last block, 200, or nil if reading it fails,
-	// and at an earlier block, it is less the Safe's executions after it.
+	// and at an earlier block, it is less the Safe's executions after it, but not
+	// its executions by modules.
 	nonce *big.Int
 	// txs are the transactions by hash.
 	txs map[ethrpc.Hash]ethrpc.Transaction
@@ -69,8 +71,12 @@ type chain struct {
 	// failingBlocks are the blocks whose logs the node fails to serve with HTTP
 	// status 500.
 	failingBlocks []uint64
-	// ranges are the block ranges of the eth_getLogs requests, in order.
+	// ranges are the block ranges of the eth_getLogs requests, in order, and topics
+	// their lists of first topics.
 	ranges [][2]uint64
+	topics [][]ethrpc.Hash
+	// callBlocks are the blocks of the eth_call requests, in order.
+	callBlocks []uint64
 }
 
 // nodeTimeout is Nethermind's error for a request that ran past its time limit,
@@ -133,6 +139,7 @@ func (c *chain) serve(t *testing.T) *ethrpc.Client {
 			json.Unmarshal(req.Params[0], &filter)
 			c.mu.Lock()
 			c.ranges = append(c.ranges, [2]uint64{uint64(filter.FromBlock), uint64(filter.ToBlock)})
+			c.topics = append(c.topics, filter.Topics[0])
 			c.mu.Unlock()
 			if slices.ContainsFunc(c.failingBlocks, func(b uint64) bool { return b >= uint64(filter.FromBlock) && b <= uint64(filter.ToBlock) }) {
 				http.Error(w, "overloaded", http.StatusInternalServerError)
@@ -151,6 +158,9 @@ func (c *chain) serve(t *testing.T) *ethrpc.Client {
 			var block ethrpc.BlockNumber
 			json.Unmarshal(req.Params[0], &call)
 			json.Unmarshal(req.Params[1], &block)
+			c.mu.Lock()
+			c.callBlocks = append(c.callBlocks, uint64(block))
+			c.mu.Unlock()
 			if rpcErr, ok := c.erringCalls[uint64(block)]; ok {
 				res["error"] = rpcErr
 				break
@@ -165,7 +175,7 @@ func (c *chain) serve(t *testing.T) *ethrpc.Client {
 			}
 			nonce := new(big.Int).Set(c.nonce)
 			for _, log := range c.logs {
-				if log.BlockNumber > block && log.BlockNumber <= 200 && log.Topics[0] != multiSigEvent {
+				if log.BlockNumber > block && log.BlockNumber <= 200 && (log.Topics[0] == executionSuccessEvent || log.Topics[0] == executionFailureEvent) {
 					nonce.Sub(nonce, big.NewInt(1))
 				}
 			}
@@ -301,6 +311,18 @@ func executionLog(event, safeTxHash, hash ethrpc.Hash, indexed bool, block, inde
 	return log
 }
 
+// moduleLog returns the log that a Safe logs when a module executes a
+// transaction through it.
+func moduleLog(block, index uint64) ethrpc.Log {
+	return ethrpc.Log{
+		Address:         safe,
+		Topics:          []ethrpc.Hash{moduleSuccessEvent, {12: 0x0d}},
+		BlockNumber:     ethrpc.BlockNumber(block),
+		TransactionHash: hash(0x0d),
+		LogIndex:        ethrpc.Quantity(index),
+	}
+}
+
 func hash(n byte) ethrpc.Hash { return ethrpc.Hash{0: 0xaa, 31: n} }
 
 // service starts a Safe Transaction Service that has the transactions by Safe
@@ -415,11 +437,11 @@ func TestFind(t *testing.T) {
 	}
 
 	want := []Execution{
-		{100, hash(1), 1, viaEvent.Hash(), true, big.NewInt(9), SourceEvent, viaEvent},
-		{110, hash(2), 0, viaCalldata.Hash(), false, big.NewInt(9), SourceCalldata, viaCalldata},
-		{120, hash(3), 3, viaTrace.Hash(), true, big.NewInt(9), SourceTrace, viaTrace},
-		{130, hash(4), 0, viaService.Hash(), true, big.NewInt(9), SourceService, viaService},
-		{140, hash(5), 0, unknown.Hash(), true, big.NewInt(9), "", nil},
+		{100, time.Time{}, hash(1), 1, viaEvent.Hash(), true, big.NewInt(9), SourceEvent, viaEvent},
+		{110, time.Time{}, hash(2), 0, viaCalldata.Hash(), false, big.NewInt(9), SourceCalldata, viaCalldata},
+		{120, time.Time{}, hash(3), 3, viaTrace.Hash(), true, big.NewInt(9), SourceTrace, viaTrace},
+		{130, time.Time{}, hash(4), 0, viaService.Hash(), true, big.NewInt(9), SourceService, viaService},
+		{140, time.Time{}, hash(5), 0, unknown.Hash(), true, big.NewInt(9), "", nil},
 	}
 	if !reflect.DeepEqual(got, want) {
 		for i := range got {
@@ -841,6 +863,57 @@ func TestFindReturnsEmptyList(t *testing.T) {
 	}
 }
 
+func TestFindLegacyHash(t *testing.T) {
+	// A Safe on the 1.1.1 or 1.2.0 singleton logs the hashes of the transactions
+	// that it executes in a domain without the chain ID, and doesn't index them.
+	// The first is decoded from the calldata, and the second from the service.
+	viaCalldata, viaService := transaction("calldata", 10), transaction("service", 11)
+	c := &chain{
+		nonce: big.NewInt(12),
+		txs:   map[ethrpc.Hash]ethrpc.Transaction{hash(1): {To: &safe, Input: execCall(viaCalldata)}},
+		logs: []ethrpc.Log{
+			executionLog(executionSuccessEvent, viaCalldata.LegacyHash(), hash(1), false, 100, 0),
+			executionLog(executionSuccessEvent, viaService.LegacyHash(), hash(2), false, 110, 0),
+		},
+	}
+	f := &Finder{Eth: c.serve(t), Service: service(t, map[ethrpc.Hash]*safenet.SafeTransaction{viaService.LegacyHash(): viaService})}
+	got, err := f.Find(t.Context(), safe, 0, 200)
+	if err != nil {
+		t.Fatalf("Find: %v", err)
+	}
+	want := []Execution{executed(viaCalldata, hash(1), 100, SourceCalldata), executed(viaService, hash(2), 110, SourceService)}
+	for i := range want {
+		want[i].SafeTxHash = want[i].Transaction.LegacyHash()
+	}
+	checkExecutions(t, got, want)
+}
+
+// TestFindLeavesOutModules checks that Find asks the node for the Safe's
+// executions only, as it always has, so that its executions by modules don't
+// make the scans split their ranges.
+func TestFindLeavesOutModules(t *testing.T) {
+	tx := transaction("service", 0)
+	c := &chain{nonce: big.NewInt(1), logs: []ethrpc.Log{
+		moduleLog(100, 0),
+		executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 1),
+		moduleLog(110, 0),
+	}}
+	f := &Finder{Eth: c.serve(t), Service: service(t, map[ethrpc.Hash]*safenet.SafeTransaction{tx.Hash(): tx})}
+	got, err := f.Find(t.Context(), safe, 0, 200)
+	if err != nil {
+		t.Fatalf("Find: %v", err)
+	}
+	if len(got) != 1 || got[0].Transaction == nil {
+		t.Errorf("Find: got %+v, want the one execution", got)
+	}
+	want := []ethrpc.Hash{executionSuccessEvent, executionFailureEvent, multiSigEvent}
+	for _, topics := range c.topics {
+		if !slices.Equal(topics, want) {
+			t.Errorf("eth_getLogs topics: got %v, want %v", topics, want)
+		}
+	}
+}
+
 func TestFindLogsFailure(t *testing.T) {
 	f := &Finder{Eth: (&chain{}).serve(t)}
 	f.Eth = brokenClient(t)
@@ -904,8 +977,8 @@ func TestDecodeCall(t *testing.T) {
 
 func TestMatches(t *testing.T) {
 	tx := transaction("data", 5)
-	if !matches(tx, tx.Hash()) {
-		t.Error("matches: a transaction doesn't match its hash")
+	if !matches(tx, tx.Hash()) || !matches(tx, tx.LegacyHash()) {
+		t.Error("matches: a transaction doesn't match its hash, or its hash before Safe 1.3.0")
 	}
 	if matches(tx, hash(1)) || matches(nil, tx.Hash()) {
 		t.Error("matches: a transaction matches another hash, or nil matches")
@@ -922,5 +995,31 @@ func TestMatches(t *testing.T) {
 		if matches(tx, transaction("data", 5).Hash()) {
 			t.Errorf("matches(%s): got true, want false", name)
 		}
+	}
+}
+
+func TestInReceipt(t *testing.T) {
+	want := hash(0x5f)
+	// Logs that aren't the Safe's execution of the hash come first: another
+	// contract's with the hash, a removed one, and one of another hash. The node
+	// leaves the transaction and the block out of the logs.
+	forged := executionLog(executionSuccessEvent, want, ethrpc.Hash{}, true, 0, 0)
+	forged.Address = target
+	removed := executionLog(executionSuccessEvent, want, ethrpc.Hash{}, true, 0, 1)
+	removed.Removed = true
+	receipt := ethrpc.Receipt{
+		TransactionHash: hash(1), BlockNumber: 100,
+		Logs: []ethrpc.Log{
+			forged, removed,
+			executionLog(executionSuccessEvent, hash(0x5e), ethrpc.Hash{}, true, 0, 2),
+			executionLog(executionFailureEvent, want, ethrpc.Hash{}, false, 0, 3),
+		},
+	}
+	got, ok := InReceipt(receipt, safe, want)
+	if !ok || got.LogIndex != 3 || got.SafeTxHash != want || got.Success || got.TxHash != hash(1) || got.Block != 100 {
+		t.Errorf("InReceipt: got %+v, %t, want the failure in log 3 of transaction %s, in block 100", got, ok, hash(1))
+	}
+	if got, ok := InReceipt(receipt, safe, hash(0x5d)); ok {
+		t.Errorf("InReceipt of another hash: got %+v, want none", got)
 	}
 }

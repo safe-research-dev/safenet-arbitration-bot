@@ -45,6 +45,17 @@ type Request struct {
 	Arbitration *Arbitration `json:"arbitration"`
 }
 
+// Progress is a request as of a block, without its proposal and votes: its
+// state and arbitration, which can change after the proposal, and its terms.
+type Progress struct {
+	// Block is the Gnosis Chain block that the request was read at.
+	Block uint64 `json:"block"`
+	State State  `json:"state"`
+	Terms Terms  `json:"terms"`
+	// Arbitration is nil unless a split vote froze the request.
+	Arbitration *Arbitration `json:"arbitration"`
+}
+
 // Token is an ERC-20 token.
 type Token struct {
 	Address  ethrpc.Address `json:"address"`
@@ -78,10 +89,15 @@ type Proposal struct {
 	Time  time.Time `json:"time"`
 	// EthereumBlock and SafeBlock are the last blocks before Time on Ethereum
 	// Mainnet and on the Safe's chain. Their state is what the proposal is judged
-	// against, without its own effects or later ones (Charter § 2.8 and § 3.6), and
-	// the Charter version to apply is the one at EthereumBlock.
+	// against, without anything later (Charter § 2.8 and § 3.6), and the Charter
+	// version to apply is the one at EthereumBlock.
 	EthereumBlock uint64 `json:"ethereumBlock"`
-	SafeBlock     uint64 `json:"safeBlock"`
+	// EthereumBlockTime is the timestamp of EthereumBlock, and SafeBlockTime that
+	// of SafeBlock. A request file that arbot wrote before it reported them lacks
+	// them.
+	EthereumBlockTime time.Time `json:"ethereumBlockTime,omitzero"`
+	SafeBlock         uint64    `json:"safeBlock"`
+	SafeBlockTime     time.Time `json:"safeBlockTime,omitzero"`
 	// TxHash is the hash of the Gnosis Chain transaction that made the proposal.
 	TxHash     ethrpc.Hash  `json:"txHash"`
 	Epoch      uint64       `json:"epoch"`

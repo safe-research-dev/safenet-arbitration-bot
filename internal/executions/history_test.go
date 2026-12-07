@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/safe-research/safenet-arbitration-bot/internal/ethrpc"
 	"github.com/safe-research/safenet-arbitration-bot/internal/safenet"
@@ -104,7 +106,7 @@ func historyServiceWith(t *testing.T, listings []listing, transactions map[ethrp
 // executed returns what Find reports about an execution of tx in the onchain
 // transaction hash at block, from source.
 func executed(tx *safenet.SafeTransaction, hash ethrpc.Hash, block uint64, source Source) Execution {
-	return Execution{block, hash, 0, tx.Hash(), true, big.NewInt(9), source, tx}
+	return Execution{block, time.Time{}, hash, 0, tx.Hash(), true, big.NewInt(9), source, tx}
 }
 
 // checkExecutions reports the executions in got that differ from want. They are
@@ -563,7 +565,7 @@ func TestFindAllFromCreation(t *testing.T) {
 		t.Fatalf("FindAll: %v", err)
 	}
 	if !got.Complete() || len(got.Executions) != 2 || !reflect.DeepEqual(got.Scanned, []BlockRange{{80, 100}}) ||
-		!reflect.DeepEqual(got.Creation, &Creation{80, &creation, nil}) {
+		!reflect.DeepEqual(got.Creation, &Creation{80, time.Time{}, &creation, nil}) {
 		t.Errorf("FindAll: got %+v; want two executions, from scanning blocks 80 to 100, and the creation at block 80", got)
 	}
 }
@@ -643,7 +645,7 @@ func TestFindAllNonceUnanswered(t *testing.T) {
 		// The one at nonce 1 is a delegate call, which could have changed the Safe's
 		// nonce, so without its nonce at block 110, the history isn't complete. A read
 		// that timed out says nothing about the nonce, though, so FindAll fails.
-		wantWarnings := []string{"reading the nonce of " + safe.String() + " at block 110", "at the end of 1 blocks with a delegate call is unknown"}
+		wantWarnings := []string{"reading the nonce of " + safe.String() + " at block 110", "at the end of 1 blocks with a delegate call, an execution by Safe 1.1.1 or 1.2.0, or an execution by a module is unknown"}
 		if ethrpc.Transient(&rpcErr) {
 			if !ethrpc.Transient(err) || !strings.Contains(err.Error(), rpcErr.Message) {
 				t.Errorf("%v: FindAll got %+v, %v; want the node's error", &rpcErr, got, err)
@@ -880,6 +882,232 @@ func TestFindAllNonceAfterDelegateCall(t *testing.T) {
 	}
 }
 
+// listedCalls adds to the chain the logs of the executions of three Safe
+// transactions that are calls, at the nonces 0 to 2, in the blocks 100, 110,
+// and last, and returns the service's listings of them.
+func listedCalls(c *chain, last uint64) []listing {
+	var listings []listing
+	for n, block := range []uint64{100, 110, last} {
+		tx := transaction([]string{"first", "second", "last"}[n], int64(n))
+		tx.Operation = safenet.OperationCall
+		c.logs = append(c.logs, executionLog(executionSuccessEvent, tx.Hash(), hash(byte(n+1)), true, block, 0))
+		listings = append(listings, listed(tx, hash(byte(n+1)), block))
+	}
+	return listings
+}
+
+func TestFindAllNonceAfterModule(t *testing.T) {
+	// A module executes a transaction in block 110, after the execution at nonce 1.
+	// In the first case, it sets the nonce back to 1, which the service hides by
+	// leaving out the execution that uses it again, so only the Safe's nonce at the
+	// end of the block shows it.
+	for _, test := range []struct {
+		name     string
+		again    bool
+		complete bool
+		warning  string
+	}{
+		{"set back", true, false, "the Safe's nonce at the end of block 110, which has an execution by a module, is 1 rather than 2"},
+		{"kept", false, true, ""},
+	} {
+		c := &chain{nonce: big.NewInt(3), logs: []ethrpc.Log{moduleLog(110, 1)}}
+		listings := listedCalls(c, 130)
+		if test.again {
+			again := transaction("again", 1)
+			c.logs = append(c.logs, executionLog(executionSuccessEvent, again.Hash(), hash(9), true, 120, 0))
+		}
+		var warnings []error
+		f := &Finder{Eth: c.serve(t), Service: historyService(t, listings), Warn: func(err error) { warnings = append(warnings, err) }}
+		got, err := f.FindAll(t.Context(), safe, 200)
+		if err != nil {
+			t.Fatalf("%s: FindAll: %v", test.name, err)
+		}
+		if got.Complete() != test.complete || len(got.Missing) != 0 || len(got.Executions) != 3 {
+			t.Errorf("%s: FindAll got %+v, complete %t; want 3 executions, none missing, complete %t", test.name, got, got.Complete(), test.complete)
+		}
+		if test.warning == "" && len(warnings) != 0 || test.warning != "" && (len(warnings) != 1 || !strings.Contains(warnings[0].Error(), test.warning)) {
+			t.Errorf("%s: warnings %v, want %q", test.name, warnings, test.warning)
+		}
+	}
+}
+
+func TestFindAllNonceSetBackAfterLast(t *testing.T) {
+	// A module sets the nonce back to 1 in block 150, after the last execution.
+	// Every nonce below 1 is used, so FindAll scans no block, and only the Safe's
+	// nonce at the last block shows it.
+	c := &chain{nonce: big.NewInt(1), logs: []ethrpc.Log{moduleLog(150, 0)}}
+	listings := listedCalls(c, 120)
+	var warnings []error
+	f := &Finder{Eth: c.serve(t), Service: historyService(t, listings), Warn: func(err error) { warnings = append(warnings, err) }}
+	got, err := f.FindAll(t.Context(), safe, 200)
+	if err != nil {
+		t.Fatalf("FindAll: %v", err)
+	}
+	if got.Complete() || len(got.Missing) != 0 || len(got.Scanned) != 0 {
+		t.Errorf("FindAll got %+v, complete %t; want none missing, nothing scanned, incomplete", got, got.Complete())
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0].Error(), "the Safe's nonce at block 200 is 1 rather than 3") {
+		t.Errorf("warnings %v, want one about the nonce at block 200", warnings)
+	}
+}
+
+func TestFindAllModuleInGap(t *testing.T) {
+	// The service doesn't list the execution at nonce 1, so FindAll scans the
+	// blocks between those of nonces 0 and 2, where a module executes a transaction
+	// in block 115, after the execution at nonce 1, which leaves the Safe's nonce
+	// at 2. The scan finds it, so FindAll reads the nonce there.
+	c := &chain{nonce: big.NewInt(3), logs: []ethrpc.Log{moduleLog(115, 0)}}
+	listings := listedCalls(c, 130)
+	c.txs = map[ethrpc.Hash]ethrpc.Transaction{hash(2): {To: &safe, Input: execCall(listings[1].tx)}}
+	var warnings []error
+	f := &Finder{
+		Eth:     c.serve(t),
+		Service: historyService(t, []listing{listings[0], listings[2]}),
+		Warn:    func(err error) { warnings = append(warnings, err) },
+	}
+	got, err := f.FindAll(t.Context(), safe, 200)
+	if err != nil {
+		t.Fatalf("FindAll: %v", err)
+	}
+	if !got.Complete() || len(got.Executions) != 3 || !reflect.DeepEqual(got.Scanned, []BlockRange{{100, 130}}) {
+		t.Errorf("FindAll got %+v, complete %t; want 3 executions, blocks 100 to 130 scanned, complete", got, got.Complete())
+	}
+	if !slices.Contains(c.callBlocks, 115) {
+		t.Errorf("calls at blocks %v, want the Safe's nonce read at block 115", c.callBlocks)
+	}
+	if len(warnings) != 0 {
+		t.Errorf("warnings %v, want none", warnings)
+	}
+}
+
+func TestFindAllModuleNonceUnanswered(t *testing.T) {
+	// A module executes a transaction in block 110, where the node doesn't answer
+	// for the Safe's nonce, which leaves the history incomplete, unless the read
+	// timed out, which fails FindAll.
+	for _, rpcErr := range []ethrpc.Error{missingState, nodeTimeout} {
+		c := &chain{nonce: big.NewInt(3), logs: []ethrpc.Log{moduleLog(110, 1)}, erringCalls: map[uint64]ethrpc.Error{110: rpcErr}}
+		listings := listedCalls(c, 130)
+		var warnings []error
+		f := &Finder{Eth: c.serve(t), Service: historyService(t, listings), Warn: func(err error) { warnings = append(warnings, err) }}
+		got, err := f.FindAll(t.Context(), safe, 200)
+		if ethrpc.Transient(&rpcErr) {
+			if !ethrpc.Transient(err) || !strings.Contains(err.Error(), rpcErr.Message) {
+				t.Errorf("%v: FindAll got %+v, %v; want the node's error", &rpcErr, got, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%v: FindAll: %v", &rpcErr, err)
+		}
+		if got.Complete() || len(warnings) != 2 || !strings.Contains(warnings[1].Error(), "at the end of 1 blocks with a delegate call, an execution by Safe 1.1.1 or 1.2.0, or an execution by a module is unknown") {
+			t.Errorf("%v: FindAll got %+v, warnings %v; want an incomplete history, with a warning about block 110", &rpcErr, got, warnings)
+		}
+	}
+}
+
+func TestFindAllLegacyHash(t *testing.T) {
+	// The service lists the executions of a Safe on the 1.1.1 singleton with their
+	// hashes in the older domain, which the Safe logged.
+	c := &chain{nonce: big.NewInt(2)}
+	var listings []listing
+	var want []Execution
+	for n, block := range []uint64{100, 110} {
+		tx := transaction([]string{"first", "second"}[n], int64(n))
+		tx.Operation = safenet.OperationCall
+		c.logs = append(c.logs, executionLog(executionSuccessEvent, tx.LegacyHash(), hash(byte(n+1)), false, block, 0))
+		listings = append(listings, listing{tx, tx.LegacyHash(), hash(byte(n + 1)), block})
+		e := executed(tx, hash(byte(n+1)), block, SourceService)
+		e.SafeTxHash = tx.LegacyHash()
+		want = append(want, e)
+	}
+	var warnings []error
+	f := &Finder{Eth: c.serve(t), Service: historyService(t, listings), Warn: func(err error) { warnings = append(warnings, err) }}
+	got, err := f.FindAll(t.Context(), safe, 200)
+	if err != nil {
+		t.Fatalf("FindAll: %v", err)
+	}
+	checkExecutions(t, got.Executions, want)
+	if !got.Complete() || len(got.Rejected) != 0 || len(warnings) != 0 {
+		t.Errorf("FindAll got %+v, complete %t, warnings %v; want both executions confirmed, complete, no warnings", got, got.Complete(), warnings)
+	}
+}
+
+func TestFindAllNonceAfterOlderCall(t *testing.T) {
+	// The Safe executes calls at nonce 0 in block 100 and nonce 1 in block 130.
+	// Before 1.3.0, a call to the Safe itself, or one that a batch of
+	// MultiSendCallOnly makes, can run changeMasterCopy, and the singleton that it
+	// installs can set the nonce back to 0 and restore the official one, which the
+	// service hides by leaving out the execution that uses nonce 0 again in block
+	// 120, so only the Safe's nonce at the end of block 100 shows it. A Safe that
+	// logs the hashes of 1.3.0 can't, so its nonce isn't read, which the node would
+	// fail to.
+	singleton111 := ethrpc.MustParseAddress("0x34CfAC646f301356fAa8B21e94227e3583Fe3F5F")
+	callOnly := ethrpc.MustParseAddress("0x40A2aCCbd92BCA938b02010E17A5b8929b49130D")
+	changeMasterCopy := solabi.Call(solabi.Selector("changeMasterCopy(address)"), solabi.Address(target))
+	// batch is a multiSend call whose batch has one call to the Safe itself, to
+	// changeMasterCopy.
+	value, length := solabi.Uint(new(big.Int)), solabi.Uint64(uint64(len(changeMasterCopy)))
+	batch := solabi.Call(
+		solabi.Selector("multiSend(bytes)"),
+		slices.Concat([]byte{byte(safenet.OperationCall)}, safe[:], value[:], length[:], changeMasterCopy),
+	)
+	setBack := "the Safe's nonce at the end of block 100, which has an execution by Safe 1.1.1 or 1.2.0, is 0 rather than 1"
+	for _, test := range []struct {
+		name string
+		// to and operation are those of the execution at nonce 0, older is whether the
+		// Safe logs the hashes of 1.1.1 rather than 1.3.0, and again whether nonce 0 is
+		// used again in block 120.
+		to        ethrpc.Address
+		operation safenet.Operation
+		older     bool
+		again     bool
+		complete  bool
+		warning   string
+	}{
+		{"call to itself", safe, safenet.OperationCall, true, true, false, setBack},
+		{"delegate call to MultiSendCallOnly", callOnly, safenet.OperationDelegateCall, true, true, false, setBack},
+		{"kept", safe, safenet.OperationCall, true, false, true, ""},
+		{"Safe 1.3.0", safe, safenet.OperationCall, false, false, true, ""},
+		{"delegate call to MultiSendCallOnly by Safe 1.3.0", callOnly, safenet.OperationDelegateCall, false, false, true, ""},
+	} {
+		c := &chain{nonce: big.NewInt(2)}
+		hashOf := (*safenet.SafeTransaction).Hash
+		if test.older {
+			c.singletons = map[uint64]ethrpc.Address{100: singleton111, 130: singleton111}
+			hashOf = (*safenet.SafeTransaction).LegacyHash
+		} else {
+			c.erringCalls = map[uint64]ethrpc.Error{100: missingState, 130: missingState}
+		}
+		txs := []*safenet.SafeTransaction{transaction("first", 0), transaction("last", 1)}
+		txs[0].To, txs[0].Operation, txs[0].Data = test.to, test.operation, changeMasterCopy
+		if test.to == callOnly {
+			txs[0].Data = batch
+		}
+		txs[1].Operation = safenet.OperationCall
+		var listings []listing
+		for n, block := range []uint64{100, 130} {
+			c.logs = append(c.logs, executionLog(executionSuccessEvent, hashOf(txs[n]), hash(byte(n+1)), false, block, 0))
+			listings = append(listings, listing{txs[n], hashOf(txs[n]), hash(byte(n + 1)), block})
+		}
+		if test.again {
+			again := transaction("again", 0)
+			c.logs = append(c.logs, executionLog(executionSuccessEvent, hashOf(again), hash(9), false, 120, 0))
+		}
+		var warnings []error
+		f := &Finder{Eth: c.serve(t), Service: historyService(t, listings), Warn: func(err error) { warnings = append(warnings, err) }}
+		got, err := f.FindAll(t.Context(), safe, 200)
+		if err != nil {
+			t.Fatalf("%s: FindAll: %v", test.name, err)
+		}
+		if got.Complete() != test.complete || len(got.Missing) != 0 || len(got.Executions) != 2 {
+			t.Errorf("%s: FindAll got %+v, complete %t; want 2 executions, none missing, complete %t", test.name, got, got.Complete(), test.complete)
+		}
+		if test.warning == "" && len(warnings) != 0 || test.warning != "" && (len(warnings) != 1 || !strings.Contains(warnings[0].Error(), test.warning)) {
+			t.Errorf("%s: warnings %v, want %q", test.name, warnings, test.warning)
+		}
+	}
+}
+
 func TestOlderSingleton(t *testing.T) {
 	// The 1.1.1 singleton is only official on Ethereum Mainnet and Gnosis Chain,
 	// and a § 2.1 singleton isn't one of the older ones.
@@ -924,7 +1152,7 @@ func TestFindAllSingletonUnanswered(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v: FindAll: %v", &rpcErr, err)
 		}
-		if got.Complete() || len(warnings) != 1 || !strings.Contains(warnings[0].Error(), "at the end of 1 blocks with a delegate call is unknown") {
+		if got.Complete() || len(warnings) != 1 || !strings.Contains(warnings[0].Error(), "at the end of 1 blocks with a delegate call, an execution by Safe 1.1.1 or 1.2.0, or an execution by a module is unknown") {
 			t.Errorf("%v: FindAll got %+v, warnings %v; want an incomplete history, with a warning about block 110", &rpcErr, got, warnings)
 		}
 	}
@@ -1179,16 +1407,16 @@ func TestCreationFromService(t *testing.T) {
 		want     *Creation
 		warning  string
 	}{
-		{"by a 1.4.1 factory", 100, []ethrpc.Hash{hash(1)}, created, &Creation{100, &creation, &factory141}, ""},
-		{"by a 1.3.0 factory", 100, []ethrpc.Hash{hash(1)}, receipt(nil, proxyCreation(factory130, safe, false)), &Creation{100, &creation, &factory130}, ""},
-		{"by a 1.1.1 factory", 100, []ethrpc.Hash{hash(1)}, receipt(nil, proxyCreation111(factory111, safe)), &Creation{100, &creation, &factory111}, ""},
-		{"by a contract creation", 100, []ethrpc.Hash{hash(1)}, receipt(&safe), &Creation{100, &creation, nil}, ""},
+		{"by a 1.4.1 factory", 100, []ethrpc.Hash{hash(1)}, created, &Creation{100, time.Time{}, &creation, &factory141}, ""},
+		{"by a 1.3.0 factory", 100, []ethrpc.Hash{hash(1)}, receipt(nil, proxyCreation(factory130, safe, false)), &Creation{100, time.Time{}, &creation, &factory130}, ""},
+		{"by a 1.1.1 factory", 100, []ethrpc.Hash{hash(1)}, receipt(nil, proxyCreation111(factory111, safe)), &Creation{100, time.Time{}, &creation, &factory111}, ""},
+		{"by a contract creation", 100, []ethrpc.Hash{hash(1)}, receipt(&safe), &Creation{100, time.Time{}, &creation, nil}, ""},
 		// The service names another transaction of the block, which the code alone
 		// can't tell from the creation.
-		{"another transaction", 100, []ethrpc.Hash{hash(1)}, receipt(nil), &Creation{100, nil, nil}, unbound},
-		{"another contract's ProxyCreation", 100, []ethrpc.Hash{hash(1)}, receipt(&target, proxyCreation(relayer, safe, true)), &Creation{100, nil, nil}, unbound},
-		{"a factory's ProxyCreation of another proxy", 100, []ethrpc.Hash{hash(1)}, receipt(nil, proxyCreation(factory130, target, false)), &Creation{100, nil, nil}, unbound},
-		{"another contract's ProxyCreation of the proxy alone", 100, []ethrpc.Hash{hash(1)}, receipt(nil, proxyCreation111(relayer, safe)), &Creation{100, nil, nil}, unbound},
+		{"another transaction", 100, []ethrpc.Hash{hash(1)}, receipt(nil), &Creation{100, time.Time{}, nil, nil}, unbound},
+		{"another contract's ProxyCreation", 100, []ethrpc.Hash{hash(1)}, receipt(&target, proxyCreation(relayer, safe, true)), &Creation{100, time.Time{}, nil, nil}, unbound},
+		{"a factory's ProxyCreation of another proxy", 100, []ethrpc.Hash{hash(1)}, receipt(nil, proxyCreation(factory130, target, false)), &Creation{100, time.Time{}, nil, nil}, unbound},
+		{"another contract's ProxyCreation of the proxy alone", 100, []ethrpc.Hash{hash(1)}, receipt(nil, proxyCreation111(relayer, safe)), &Creation{100, time.Time{}, nil, nil}, unbound},
 		{"code before", 90, []ethrpc.Hash{hash(1)}, created, nil, "has code at block 99"},
 		{"no code", 0, []ethrpc.Hash{hash(1)}, created, nil, "no code at block 100"},
 		{"later", 100, []ethrpc.Hash{hash(1)}, map[ethrpc.Hash]ethrpc.Receipt{hash(1): {BlockNumber: last + 1}}, nil, ""},

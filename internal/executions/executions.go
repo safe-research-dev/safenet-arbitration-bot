@@ -21,13 +21,16 @@
 // worked out from the Safe's nonce, since every execution increases it by one.
 // A decoded transaction is only ever reported if its EIP-712 hash is the one
 // that the Safe logged, so a source can't misreport what was executed, however
-// much it is trusted.
+// much it is trusted. Safe 1.1.1 and 1.2.0 hash a transaction in a domain
+// without the chain ID, so either hash is accepted. Safe 1.0.0 logs nothing
+// when a transaction succeeds, so its executions aren't found.
 package executions
 
 import (
 	"context"
 	"fmt"
 	"math/big"
+	"time"
 
 	"github.com/safe-research/safenet-arbitration-bot/internal/ethrpc"
 	"github.com/safe-research/safenet-arbitration-bot/internal/safenet"
@@ -37,13 +40,18 @@ import (
 
 // The events and function of Safe 1.3.0, 1.4.1, and 1.5.0 that the package
 // reads. The signatures of ExecutionSuccess and ExecutionFailure are the same
-// in all of them, but 1.3.0 doesn't index their transaction hash.
+// in all of them, and in 1.1.1 and 1.2.0, but 1.3.0 and those before it don't
+// index their transaction hash.
 var (
 	executionSuccessEvent = solabi.Event("ExecutionSuccess(bytes32,uint256)")
 	executionFailureEvent = solabi.Event("ExecutionFailure(bytes32,uint256)")
 	multiSigEvent         = solabi.Event("SafeMultiSigTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes,bytes)")
 	execTransaction       = solabi.Selector("execTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes)")
 	nonceSelector         = solabi.Selector("nonce()")
+	// A module's execution, which uses no nonce, but can change the Safe's. 1.1.1
+	// and 1.2.0 log them too.
+	moduleSuccessEvent = solabi.Event("ExecutionFromModuleSuccess(address)")
+	moduleFailureEvent = solabi.Event("ExecutionFromModuleFailure(address)")
 )
 
 // Source is where a transaction was decoded from.
@@ -63,6 +71,9 @@ const (
 // Execution is a Safe transaction that a Safe executed.
 type Execution struct {
 	Block uint64 `json:"block"`
+	// BlockTime is the timestamp of Block. Find and FindAll leave it zero, for the
+	// caller to set.
+	BlockTime time.Time `json:"blockTime,omitzero"`
 	// TxHash is the hash of the onchain transaction that executed it, and LogIndex
 	// the index in its block of the log that says so.
 	TxHash   ethrpc.Hash `json:"txHash"`
@@ -105,15 +116,50 @@ type Finder struct {
 // Find returns the Safe transactions that the Safe executed in the blocks from
 // to to, including both, in order.
 func (f *Finder) Find(ctx context.Context, safe ethrpc.Address, from, to ethrpc.BlockNumber) ([]Execution, error) {
+	s, err := f.Scan(ctx, safe, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return s.Decode(ctx, from, to)
+}
+
+// Scan is the executions that a Safe logged in a range of blocks, before their
+// Safe transactions are decoded.
+type Scan struct {
+	// Executions are the executions, in order, each with its Safe transaction hash,
+	// but no source or transaction.
+	Executions []Execution
+	c          *collector
+}
+
+// Scan returns the executions that the Safe logged in the blocks from to to,
+// including both, without decoding their Safe transactions, which takes more
+// requests.
+func (f *Finder) Scan(ctx context.Context, safe ethrpc.Address, from, to ethrpc.BlockNumber) (*Scan, error) {
 	c := newCollector(f, safe)
 	if _, err := c.scan(ctx, from, to); err != nil {
 		return nil, err
 	}
-	d := &decoder{Finder: f, safe: safe, to: to, executions: c.executions, events: c.events}
+	return &Scan{Executions: c.executions, c: c}, nil
+}
+
+// Decode returns the executions of the scan in the blocks from to to, including
+// both, in order, with their Safe transactions decoded, as Find decodes them.
+// The calldata and trace sources work out their nonces from the Safe's nonce at
+// the end of to, so the scan must have every block from from to to, and its
+// executions outside them don't count.
+func (s *Scan) Decode(ctx context.Context, from, to ethrpc.BlockNumber) ([]Execution, error) {
+	found := []Execution{}
+	for _, e := range s.Executions {
+		if e.Block >= uint64(from) && e.Block <= uint64(to) {
+			found = append(found, e)
+		}
+	}
+	d := &decoder{Finder: s.c.Finder, safe: s.c.safe, to: to, executions: found, events: s.c.events}
 	if err := d.decodeAll(ctx); err != nil {
 		return nil, err
 	}
-	return c.executions, nil
+	return found, nil
 }
 
 // collector collects the executions of a Safe, and its SafeMultiSigTransaction
@@ -128,6 +174,10 @@ type collector struct {
 	// seen are the logs collected, by block and log index, so that a block that is
 	// read again adds nothing.
 	seen map[[2]uint64]bool
+	// modules is whether it collects the blocks of the Safe's executions by modules
+	// too, in moduleBlocks, in the order of their logs.
+	modules      bool
+	moduleBlocks []uint64
 }
 
 func newCollector(f *Finder, safe ethrpc.Address) *collector {
@@ -141,11 +191,15 @@ func newCollector(f *Finder, safe ethrpc.Address) *collector {
 // including both, and returns the number of execution logs that it read, new or
 // not.
 func (c *collector) scan(ctx context.Context, from, to ethrpc.BlockNumber) (int, error) {
+	topics := []ethrpc.Hash{executionSuccessEvent, executionFailureEvent, multiSigEvent}
+	if c.modules {
+		topics = append(topics, moduleSuccessEvent, moduleFailureEvent)
+	}
 	logs := c.Eth.ScanLogs(ctx, ethrpc.LogFilter{
 		FromBlock: from,
 		ToBlock:   to,
 		Addresses: []ethrpc.Address{c.safe},
-		Topics:    [][]ethrpc.Hash{{executionSuccessEvent, executionFailureEvent, multiSigEvent}},
+		Topics:    [][]ethrpc.Hash{topics},
 	})
 	read := 0
 	for log, err := range logs {
@@ -155,7 +209,8 @@ func (c *collector) scan(ctx context.Context, from, to ethrpc.BlockNumber) (int,
 		if log.Removed || len(log.Topics) == 0 {
 			continue
 		}
-		if log.Topics[0] != multiSigEvent {
+		module := log.Topics[0] == moduleSuccessEvent || log.Topics[0] == moduleFailureEvent
+		if log.Topics[0] != multiSigEvent && !module {
 			read++
 		}
 		key := [2]uint64{uint64(log.BlockNumber), uint64(log.LogIndex)}
@@ -163,6 +218,10 @@ func (c *collector) scan(ctx context.Context, from, to ethrpc.BlockNumber) (int,
 			continue
 		}
 		c.seen[key] = true
+		if module {
+			c.moduleBlocks = append(c.moduleBlocks, uint64(log.BlockNumber))
+			continue
+		}
 		if log.Topics[0] == multiSigEvent {
 			if tx := c.decodeEvent(c.safe, log.Data); tx != nil {
 				c.events[log.TransactionHash] = append(c.events[log.TransactionHash], tx)
@@ -182,8 +241,10 @@ type notNonce struct{ error }
 
 func (e notNonce) Unwrap() error { return e.error }
 
-// readNonce returns the nonce of the Safe at block.
-func (f *Finder) readNonce(ctx context.Context, safe ethrpc.Address, block ethrpc.BlockNumber) (*big.Int, error) {
+// ReadNonce returns the nonce of the Safe at the end of block. An answer that
+// isn't a nonce, such as from an account without code, is an error that says
+// so.
+func (f *Finder) ReadNonce(ctx context.Context, safe ethrpc.Address, block ethrpc.BlockNumber) (*big.Int, error) {
 	result, err := f.Eth.Call(ctx, ethrpc.CallRequest{To: safe, Data: solabi.Call(nonceSelector)}, block)
 	if err != nil {
 		return nil, fmt.Errorf("reading the nonce of %s at block %d: %w", safe, block, err)
@@ -199,6 +260,25 @@ func (f *Finder) readNonce(ctx context.Context, safe ethrpc.Address, block ethrp
 		return nil, notNonce{fmt.Errorf("reading the nonce of %s at block %d: %w", safe, block, err)}
 	}
 	return nonce, nil
+}
+
+// InReceipt returns the execution of the Safe transaction with the hash
+// safeTxHash that safe logged in the onchain transaction of receipt, and
+// whether it logged one. Its transaction is unknown, since the log only has its
+// hash.
+func InReceipt(receipt ethrpc.Receipt, safe ethrpc.Address, safeTxHash ethrpc.Hash) (Execution, bool) {
+	for _, log := range receipt.Logs {
+		if log.Removed || log.Address != safe || len(log.Topics) == 0 ||
+			log.Topics[0] != executionSuccessEvent && log.Topics[0] != executionFailureEvent {
+			continue
+		}
+		// The execution is the receipt's, whatever its logs say.
+		log.TransactionHash, log.BlockNumber = receipt.TransactionHash, receipt.BlockNumber
+		if e, ok := decodeExecution(log); ok && e.SafeTxHash == safeTxHash {
+			return e, true
+		}
+	}
+	return Execution{}, false
 }
 
 // decodeExecution decodes an ExecutionSuccess or ExecutionFailure log. Safe
@@ -279,9 +359,12 @@ func decodeCall(safe ethrpc.Address, chainID uint64, input []byte) *safenet.Safe
 	return tx
 }
 
-// matches reports whether tx is a Safe transaction with the hash want. It
-// doesn't hash a transaction with a missing or oversized field, which the ABI
-// encoding of the hash doesn't allow.
+// matches reports whether tx is a Safe transaction with the hash want, as Safe
+// 1.3.0 and later versions hash it, or as 1.1.1 and 1.2.0 do, in a domain
+// without the chain ID. Either proves the fields, but the older one not the
+// chain ID, which callers take from the chain that logged the hash. It doesn't
+// hash a transaction with a missing or oversized field, which the ABI encoding
+// of the hash doesn't allow.
 func matches(tx *safenet.SafeTransaction, want ethrpc.Hash) bool {
 	if tx == nil || tx.Operation > safenet.OperationDelegateCall {
 		return false
@@ -291,5 +374,5 @@ func matches(tx *safenet.SafeTransaction, want ethrpc.Hash) bool {
 			return false
 		}
 	}
-	return tx.Hash() == want
+	return tx.Hash() == want || tx.LegacyHash() == want
 }

@@ -270,15 +270,34 @@ func (s *session) request(ctx context.Context, id ethrpc.Hash) (*Request, error)
 	request.DisputedRules = DisputedRules(request.Votes)
 
 	if progress.arbitrationDeadline != 0 {
-		timeout, err := s.callUint64(ctx, block, arbitrationTimeoutSelector)
-		if err != nil {
-			return nil, err
-		}
-		if request.Arbitration, err = s.arbitration(ctx, id, request.State, progress.arbitrationDeadline, timeout, block); err != nil {
+		if request.Arbitration, err = s.arbitration(ctx, id, request.State, progress.arbitrationDeadline, block); err != nil {
 			return nil, err
 		}
 	}
 	return request, nil
+}
+
+// Progress returns the state, the terms, and the arbitration of the request
+// with the given ID as of the latest block, for a caller that has the rest of
+// the request, as arbot info wrote it, and needs what can have changed since.
+// It returns an error wrapping ErrRequestNotFound if the oracle has no request
+// with the ID.
+func (s *Safenet) Progress(ctx context.Context, id ethrpc.Hash) (*Progress, error) {
+	q, err := s.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	request, progress, err := q.getRequest(ctx, id, q.block)
+	if err != nil {
+		return nil, err
+	}
+	p := &Progress{Block: uint64(q.block), State: request.State, Terms: request.Terms}
+	if progress.arbitrationDeadline != 0 {
+		if p.Arbitration, err = q.arbitration(ctx, id, request.State, progress.arbitrationDeadline, q.block); err != nil {
+			return nil, err
+		}
+	}
+	return p, nil
 }
 
 // progress is the part of the oracle's record of a request that Request checks
@@ -389,8 +408,8 @@ func (s *session) proposal(ctx context.Context, id ethrpc.Hash, block uint64) (P
 }
 
 // proposalBlocks sets the blocks of p that are the last before its time on
-// Ethereum Mainnet and on the Safe's chain. It searches the chains
-// concurrently.
+// Ethereum Mainnet and on the Safe's chain, and their timestamps. It searches
+// the chains concurrently.
 func (s *session) proposalBlocks(ctx context.Context, p *Proposal) error {
 	if !p.Transaction.ChainID.IsUint64() {
 		return fmt.Errorf("the Safe transaction's chain ID %s is out of range", p.Transaction.ChainID)
@@ -400,7 +419,7 @@ func (s *session) proposalBlocks(ctx context.Context, p *Proposal) error {
 	if safeChain != ethrpc.Mainnet && safeChain != s.eth.ChainID() {
 		chains = append(chains, safeChain)
 	}
-	blocks := make([]uint64, len(chains))
+	blocks := make([]ethrpc.Block, len(chains))
 	errs := make([]error, len(chains))
 	var wg sync.WaitGroup
 	for i, chain := range chains {
@@ -411,49 +430,51 @@ func (s *session) proposalBlocks(ctx context.Context, p *Proposal) error {
 		return err
 	}
 
-	p.EthereumBlock = blocks[0]
+	p.EthereumBlock, p.EthereumBlockTime = uint64(blocks[0].Number), blocks[0].Time()
+	var safeBlock ethrpc.Block
 	switch safeChain {
 	case s.eth.ChainID():
 		block, err := s.parentBlock(ctx, p)
 		if err != nil {
 			return err
 		}
-		p.SafeBlock = block
+		safeBlock = block
 	case ethrpc.Mainnet:
-		p.SafeBlock = p.EthereumBlock
+		safeBlock = blocks[0]
 	default:
-		p.SafeBlock = blocks[1]
+		safeBlock = blocks[1]
 	}
+	p.SafeBlock, p.SafeBlockTime = uint64(safeBlock.Number), safeBlock.Time()
 	return nil
 }
 
 // parentBlock returns the last block before p's time on the chain of the
 // proposal. Gnosis Chain gives each block a later timestamp than its parent, so
 // this is the proposal block's parent. The search is for chains that don't.
-func (s *session) parentBlock(ctx context.Context, p *Proposal) (uint64, error) {
+func (s *session) parentBlock(ctx context.Context, p *Proposal) (ethrpc.Block, error) {
 	parent, err := s.eth.GetBlockByNumber(ctx, ethrpc.BlockNumber(p.Block-1))
 	if err != nil {
-		return 0, fmt.Errorf("getting the block before the proposal: %w", err)
+		return ethrpc.Block{}, fmt.Errorf("getting the block before the proposal: %w", err)
 	}
 	if !parent.Time().Before(p.Time) {
 		if parent, err = s.eth.SearchBlock(ctx, p.Time); err != nil {
-			return 0, err
+			return ethrpc.Block{}, err
 		}
 	}
-	return uint64(parent.Number), nil
+	return parent, nil
 }
 
 // blockBefore returns the last block before t on the chain with the given ID.
-func (s *session) blockBefore(ctx context.Context, chainID uint64, t time.Time) (uint64, error) {
+func (s *session) blockBefore(ctx context.Context, chainID uint64, t time.Time) (ethrpc.Block, error) {
 	eth, err := s.dial(ctx, chainID)
 	if err != nil {
-		return 0, fmt.Errorf("connecting to chain %d: %w", chainID, err)
+		return ethrpc.Block{}, fmt.Errorf("connecting to chain %d: %w", chainID, err)
 	}
 	block, err := eth.SearchBlock(ctx, t)
 	if err != nil {
-		return 0, fmt.Errorf("chain %d: %w", chainID, err)
+		return ethrpc.Block{}, fmt.Errorf("chain %d: %w", chainID, err)
 	}
-	return uint64(block.Number), nil
+	return block, nil
 }
 
 // decodeProposal decodes a TransactionProposed log.
@@ -554,7 +575,11 @@ var outcomeStates = map[Outcome]State{
 // arbitration returns the arbitration of the frozen request id, as of block.
 // The request was frozen in the block ARBITRATION_TIMEOUT blocks before its
 // deadline, and a request that is no longer frozen was settled after that.
-func (s *session) arbitration(ctx context.Context, id ethrpc.Hash, state State, deadline, timeout uint64, block ethrpc.BlockNumber) (*Arbitration, error) {
+func (s *session) arbitration(ctx context.Context, id ethrpc.Hash, state State, deadline uint64, block ethrpc.BlockNumber) (*Arbitration, error) {
+	timeout, err := s.callUint64(ctx, block, arbitrationTimeoutSelector)
+	if err != nil {
+		return nil, err
+	}
 	if timeout > deadline {
 		return nil, fmt.Errorf("request %s: arbitration deadline %d is before ARBITRATION_TIMEOUT %d", id, deadline, timeout)
 	}

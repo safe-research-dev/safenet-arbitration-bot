@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -27,6 +28,14 @@ type Client struct {
 	url     string
 	http    *http.Client
 	id      atomic.Uint64
+
+	// times are the timestamps of the blocks that the client read, by number, so
+	// that BlockTime reads each block's header once. Commands ask for the times of
+	// blocks up to a request's Safe block, which are final or nearly so, but status
+	// also for later ones, up to the latest block, so a reorganization while status
+	// runs can leave the client with a time that the block no longer has.
+	mu    sync.Mutex
+	times map[BlockNumber]time.Time
 }
 
 // connectTimeout bounds how long NewClient waits for each default RPC node to
@@ -177,8 +186,12 @@ func (c *Client) GetLogs(ctx context.Context, filter LogFilter) ([]Log, error) {
 }
 
 // getLogs is GetLogs, retrying the JSON-RPC errors that retryable reports.
+// ScanLogs reads its chunks with it too, so both fail on a result that isn't
+// logs: null, or a log without its address, block number, transaction hash,
+// topics, data, or index, which every log has, rather than read it as no logs,
+// as a log of the zero address in block 0, or as one at index 0.
 func (c *Client) getLogs(ctx context.Context, retryable func(error) bool, filter LogFilter) ([]Log, error) {
-	var result *[]Log
+	var result *[]logEntry
 	if err := c.retrying(ctx, retryable, &result, "eth_getLogs", filter); err != nil {
 		return nil, err
 	}
@@ -186,7 +199,29 @@ func (c *Client) getLogs(ctx context.Context, retryable func(error) bool, filter
 	if result == nil {
 		return nil, fmt.Errorf("eth_getLogs: null result for blocks %d to %d", filter.FromBlock, filter.ToBlock)
 	}
-	return *result, nil
+	logs := make([]Log, len(*result))
+	for i, entry := range *result {
+		if entry.Address == nil || entry.BlockNumber == nil || entry.TransactionHash == nil || entry.Topics == nil || entry.Data == nil || entry.LogIndex == nil {
+			return nil, fmt.Errorf("eth_getLogs: a log for blocks %d to %d has no address, block number, transaction hash, topics, data, or index", filter.FromBlock, filter.ToBlock)
+		}
+		logs[i] = entry.Log
+		logs[i].Address, logs[i].BlockNumber, logs[i].TransactionHash = *entry.Address, *entry.BlockNumber, *entry.TransactionHash
+		logs[i].Topics, logs[i].Data, logs[i].LogIndex = *entry.Topics, *entry.Data, *entry.LogIndex
+	}
+	return logs, nil
+}
+
+// logEntry is a log as eth_getLogs returns it. The fields that every log has
+// are pointers, which take the place of Log's, so that a missing one isn't read
+// as zero.
+type logEntry struct {
+	Log
+	Address         *Address     `json:"address"`
+	Topics          *[]Hash      `json:"topics"`
+	Data            *Bytes       `json:"data"`
+	BlockNumber     *BlockNumber `json:"blockNumber"`
+	TransactionHash *Hash        `json:"transactionHash"`
+	LogIndex        *Quantity    `json:"logIndex"`
 }
 
 // ErrNotFound is the error for a transaction that the node doesn't have. A node
@@ -222,14 +257,51 @@ func (c *Client) GetTransactionReceipt(ctx context.Context, hash Hash) (Receipt,
 // GetBlockByNumber returns the header of the block with the given number
 // (eth_getBlockByNumber).
 func (c *Client) GetBlockByNumber(ctx context.Context, number BlockNumber) (Block, error) {
-	var result *Block
+	var result *struct {
+		Number    *BlockNumber `json:"number"`
+		Hash      Hash         `json:"hash"`
+		Timestamp *Quantity    `json:"timestamp"`
+	}
 	if err := c.RawRequest(ctx, &result, "eth_getBlockByNumber", number, false); err != nil {
 		return Block{}, err
 	}
 	if result == nil {
 		return Block{}, fmt.Errorf("eth_getBlockByNumber: block %d not found", number)
 	}
-	return *result, nil
+	// A header without them would give the block the time 0.
+	if result.Number == nil || result.Timestamp == nil {
+		return Block{}, fmt.Errorf("eth_getBlockByNumber: the header of block %d has no number or timestamp", number)
+	}
+	// Another block's header would give the block another block's time.
+	if *result.Number != number {
+		return Block{}, fmt.Errorf("eth_getBlockByNumber: the node returned block %d, not %d", *result.Number, number)
+	}
+	block := Block{Number: number, Hash: result.Hash, Timestamp: *result.Timestamp}
+	c.mu.Lock()
+	if c.times == nil {
+		c.times = make(map[BlockNumber]time.Time)
+	}
+	c.times[number] = block.Time()
+	c.mu.Unlock()
+	return block, nil
+}
+
+// BlockTime returns the timestamp of the block with the given number, in UTC.
+// It reads the block's header the first time that it or GetBlockByNumber is
+// asked for the block, and returns the same time after. The read isn't shared,
+// so calls at the same time for a block not read yet each read its header.
+func (c *Client) BlockTime(ctx context.Context, number BlockNumber) (time.Time, error) {
+	c.mu.Lock()
+	t, ok := c.times[number]
+	c.mu.Unlock()
+	if ok {
+		return t, nil
+	}
+	block, err := c.GetBlockByNumber(ctx, number)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return block.Time(), nil
 }
 
 // FinalizedBlock returns the header of the node's most recent finalized block

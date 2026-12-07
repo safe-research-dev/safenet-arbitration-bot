@@ -9,9 +9,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/safe-research/safenet-arbitration-bot/internal/ethrpc"
 	"github.com/safe-research/safenet-arbitration-bot/internal/executions"
@@ -111,6 +113,38 @@ func TestExecutionsAllIncomplete(t *testing.T) {
 	}
 }
 
+func TestExecutionsAllNonceSetBack(t *testing.T) {
+	// Three executions of the Safe, at the nonces 0 to 2, which the service lists,
+	// and the Safe's nonce 1 at the Safe block, which something set back after the
+	// last of them. The executions use every nonce below it, so the only warning is
+	// about the nonce.
+	executionSuccess := solabi.Event("ExecutionSuccess(bytes32,uint256)")
+	payment := solabi.Uint(big.NewInt(0))
+	service := &historyService{transactions: map[ethrpc.Hash]map[string]any{}}
+	chain := &historyChain{nonce: big.NewInt(1)}
+	for n, block := range []uint64{100, 150, 180} {
+		tx := &safenet.SafeTransaction{
+			ChainID: big.NewInt(1), Safe: historySafe, To: historyAlice, Value: big.NewInt(int64(n)), Data: []byte{},
+			SafeTxGas: new(big.Int), BaseGas: new(big.Int), GasPrice: new(big.Int), Nonce: big.NewInt(int64(n)),
+		}
+		chain.logs = append(chain.logs, ethrpc.Log{
+			Address: historySafe, Topics: []ethrpc.Hash{executionSuccess, tx.Hash()}, Data: payment[:],
+			BlockNumber: ethrpc.BlockNumber(block), TransactionHash: hashOf(byte(n + 1)),
+		})
+		service.executions = append(service.executions, listedExecution(tx, hashOf(byte(n+1)), block))
+		service.transactions[tx.Hash()] = service.executions[n]
+	}
+	config, request := historyFiles(t, chain.serve(t), service.serve(t))
+	code, stdout, stderr := runArbot(t, "-config", config, "executions", "-all", "-request-file", request)
+	if want := "Nonce at block 200: 1 (incomplete)"; code != 0 || !strings.Contains(stdout, want) {
+		t.Fatalf("executions -all: got status %d, stdout %q; want 0 and a line %q\n%s", code, stdout, want, stderr)
+	}
+	want := "warning: the Safe's nonce at block 200 is 1 rather than 3"
+	if n := strings.Count(stderr, "warning: "); n != 1 || !strings.Contains(stderr, want) {
+		t.Errorf("executions -all: got stderr %q, want one warning containing %q", stderr, want)
+	}
+}
+
 // listedExecution returns the execution of tx in the transaction hash at block
 // as the service lists it, which is also how it has tx by its hash.
 func listedExecution(tx *safenet.SafeTransaction, hash ethrpc.Hash, block uint64) map[string]any {
@@ -195,6 +229,147 @@ func TestExecutionsWithoutOldState(t *testing.T) {
 	}
 }
 
+// TestExecutionsBlockTimes checks that each execution, and the creation of the
+// Safe's account, has the time of its block, whose header is read once, and
+// that a header that the node fails to serve fails the command.
+func TestExecutionsBlockTimes(t *testing.T) {
+	// Three executions, two of them in block 100. The service lists the last two,
+	// so the scan for the first starts at the block where the Safe got its code.
+	// The node only has the state of the Safe block, so the transactions come from
+	// the service.
+	executionSuccess := solabi.Event("ExecutionSuccess(bytes32,uint256)")
+	payment := solabi.Uint(big.NewInt(0))
+	var logs []ethrpc.Log
+	var listings []map[string]any
+	transactions := map[ethrpc.Hash]map[string]any{}
+	for n, block := range []uint64{100, 100, 150} {
+		tx := &safenet.SafeTransaction{
+			ChainID: big.NewInt(1), Safe: historySafe, To: historyAlice, Value: big.NewInt(int64(n)), Data: []byte{},
+			SafeTxGas: new(big.Int), BaseGas: new(big.Int), GasPrice: new(big.Int), Nonce: big.NewInt(int64(n)),
+		}
+		logs = append(logs, ethrpc.Log{
+			Address: historySafe, Topics: []ethrpc.Hash{executionSuccess, tx.Hash()}, Data: payment[:],
+			BlockNumber: ethrpc.BlockNumber(block), TransactionHash: hashOf(byte(n + 1)), LogIndex: ethrpc.Quantity(n),
+		})
+		listing := listedExecution(tx, hashOf(byte(n+1)), block)
+		transactions[tx.Hash()] = listing
+		if n > 0 {
+			listings = append(listings, listing)
+		}
+	}
+	chain := &historyChain{logs: logs, nonce: big.NewInt(3), stateFrom: 200, codeFrom: 90}
+	service := &historyService{executions: listings, transactions: transactions}
+	config, request := historyFiles(t, chain.serve(t), service.serve(t))
+	code, stdout, stderr := runArbot(t, "-config", config, "executions", "-all", "-json", "-request-file", request)
+	var got struct {
+		Executions []struct {
+			Block     uint64    `json:"block"`
+			BlockTime time.Time `json:"blockTime"`
+		} `json:"executions"`
+		History struct {
+			Complete bool `json:"complete"`
+			Creation *struct {
+				Block     uint64    `json:"block"`
+				BlockTime time.Time `json:"blockTime"`
+			} `json:"creation"`
+		} `json:"history"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); code != 0 || err != nil {
+		t.Fatalf("executions -all: got status %d, %v\n%s", code, err, stderr)
+	}
+	if len(got.Executions) != 3 || !got.History.Complete {
+		t.Fatalf("executions -all: got %s, want 3 executions and a complete history\n%s", stdout, stderr)
+	}
+	for _, x := range got.Executions {
+		if want := fakeBlockTime(ethrpc.BlockNumber(x.Block)); !x.BlockTime.Equal(want) {
+			t.Errorf("executions -all: got the time %s for block %d, want %s", x.BlockTime, x.Block, want)
+		}
+	}
+	if c := got.History.Creation; c == nil || c.Block != 90 || !c.BlockTime.Equal(fakeBlockTime(90)) {
+		t.Errorf("executions -all: got the creation %+v, want block 90 with its time", c)
+	}
+	if want := map[uint64]int{90: 1, 100: 1, 150: 1}; !reflect.DeepEqual(chain.headers, want) {
+		t.Errorf("executions -all: read the headers %v, want %v", chain.headers, want)
+	}
+
+	_, stdout, _ = runArbot(t, "-config", config, "executions", "-all", "-request-file", request)
+	matchLines(t, "executions -all", []byte(stdout),
+		`^Created in block 90 \(`+fakeBlockTime(90).Format(time.RFC3339)+`\), by a transaction that arbot doesn't bind to the account$`,
+		`^BLOCK +TIME +TRANSACTION +RESULT +`,
+		`^100 +`+fakeBlockTime(100).Format(time.RFC3339)+` +`+hashOf(2).String()+` +success +`,
+		`^150 +`+fakeBlockTime(150).Format(time.RFC3339)+` +`+hashOf(3).String()+` +success +`,
+	)
+
+	// The node fails to serve the header of an execution's block, or of the
+	// creation's.
+	for _, block := range []uint64{150, 90} {
+		chain.failingHeaders = []uint64{block}
+		code, stdout, stderr := runArbot(t, "-config", config, "executions", "-all", "-request-file", request)
+		if want := fmt.Sprintf("reading the time of block %d", block); code != 1 || stdout != "" || !strings.Contains(stderr, want) ||
+			!strings.Contains(stderr, "run the command again later") {
+			t.Errorf("executions -all without the header of block %d: got status %d, stdout %q, stderr %q; want 1, and an error containing %q",
+				block, code, stdout, stderr, want)
+		}
+	}
+}
+
+func TestExecutionsProposalBefore130(t *testing.T) {
+	// The Safe executed a transaction with the request's fields. On the 1.1.1 or
+	// 1.2.0 singleton, it logged the hash in the older domain, which isn't the
+	// request's Safe transaction hash, so it is another Safe transaction, while on
+	// a later one, it is the request's own.
+	executionSuccess := solabi.Event("ExecutionSuccess(bytes32,uint256)")
+	payment := solabi.Uint(big.NewInt(0))
+	tx := &safenet.SafeTransaction{
+		ChainID: big.NewInt(1), Safe: historySafe, To: historyAlice, Value: big.NewInt(1), Data: []byte{},
+		SafeTxGas: new(big.Int), BaseGas: new(big.Int), GasPrice: new(big.Int), Nonce: new(big.Int),
+	}
+	for _, test := range []struct {
+		name     string
+		logged   ethrpc.Hash
+		proposal bool
+	}{
+		{"before 1.3.0", tx.LegacyHash(), false},
+		{"1.3.0", tx.Hash(), true},
+	} {
+		listing := listedExecution(tx, hashOf(1), 100)
+		listing["safeTxHash"] = test.logged
+		service := &historyService{executions: []map[string]any{listing}, transactions: map[ethrpc.Hash]map[string]any{test.logged: listing}}
+		chain := &historyChain{nonce: big.NewInt(1), logs: []ethrpc.Log{{
+			Address: historySafe, Topics: []ethrpc.Hash{executionSuccess}, Data: append(test.logged[:], payment[:]...),
+			BlockNumber: 100, TransactionHash: hashOf(1),
+		}}}
+		config, _ := historyFiles(t, chain.serve(t), service.serve(t))
+		request := filepath.Join(t.TempDir(), "request.json")
+		r := fmt.Appendf(nil, `{"proposal": {"safeBlock": 200, "safeTxHash": %q, "transaction": {"chainId": 1, "safe": %q}}}`, tx.Hash(), historySafe)
+		if err := os.WriteFile(request, r, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr := runArbot(t, "-config", config, "executions", "-json", "-all", "-request-file", request)
+		var got struct {
+			Executions []struct {
+				Source      string                   `json:"source"`
+				Transaction *safenet.SafeTransaction `json:"transaction"`
+				Proposal    *bool                    `json:"proposal"`
+			} `json:"executions"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &got); code != 0 || err != nil {
+			t.Fatalf("%s: got status %d, %v\n%s", test.name, code, err, stderr)
+		}
+		if len(got.Executions) != 1 || got.Executions[0].Source != "service" || got.Executions[0].Transaction == nil ||
+			(got.Executions[0].Proposal != nil) != test.proposal {
+			t.Errorf("%s: got executions %+v, want the transaction from the service, the request's own: %t", test.name, got.Executions, test.proposal)
+		}
+		// The text output says that the request's own execution, before the proposal,
+		// is onchain data.
+		code, stdout, stderr = runArbot(t, "-config", config, "executions", "-all", "-request-file", request)
+		note := "\nThe execution in block 100, transaction " + hashOf(1).String() + ", is of the request's own Safe transaction, before the proposal, so it is onchain data (§ 2.8).\n"
+		if code != 0 || strings.Contains(stdout, note) != test.proposal || strings.Contains(stdout, "§ 3.6") {
+			t.Errorf("%s: got status %d and output\n%s%s\nwant the note on the request's own execution: %t", test.name, code, stdout, stderr, test.proposal)
+		}
+	}
+}
+
 func TestNonceRanges(t *testing.T) {
 	for _, test := range []struct {
 		ranges []executions.NonceRange
@@ -212,14 +387,16 @@ func TestNonceRanges(t *testing.T) {
 func TestWriteHistoryCreation(t *testing.T) {
 	factory := ethrpc.MustParseAddress("0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67")
 	tx := ethrpc.Hash{0: 0xaa, 31: 9}
+	at := fakeBlockTime(80)
+	block := `Created in block 80 \(` + at.Format(time.RFC3339) + `\)`
 	for _, test := range []struct {
 		creation *executions.Creation
 		want     string
 	}{
 		{nil, `(?m)^Creation: unknown$`},
-		{&executions.Creation{Block: 80}, `(?m)^Created in block 80, by a transaction that arbot doesn't bind to the account$`},
-		{&executions.Creation{Block: 80, TxHash: &tx}, `(?m)^Created in block 80, transaction ` + tx.String() + ` \(contract creation\)$`},
-		{&executions.Creation{Block: 80, TxHash: &tx, Factory: &factory}, `(?m)^Created in block 80, transaction ` + tx.String() + ` \(ProxyCreation event of ` + factory.String() + `\)$`},
+		{&executions.Creation{Block: 80, BlockTime: at}, `(?m)^` + block + `, by a transaction that arbot doesn't bind to the account$`},
+		{&executions.Creation{Block: 80, BlockTime: at, TxHash: &tx}, `(?m)^` + block + `, transaction ` + tx.String() + ` \(contract creation\)$`},
+		{&executions.Creation{Block: 80, BlockTime: at, TxHash: &tx, Factory: &factory}, `(?m)^` + block + `, transaction ` + tx.String() + ` \(ProxyCreation event of ` + factory.String() + `\)$`},
 	} {
 		var stdout bytes.Buffer
 		report := &executionsReport{ChainID: 1, ToBlock: 200, History: &historyReport{Nonce: big.NewInt(0), Creation: test.creation}}

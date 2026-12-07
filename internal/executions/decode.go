@@ -110,7 +110,7 @@ func (d *decoder) decodeSources(ctx context.Context, i int) (Source, *safenet.Sa
 	}
 
 	if d.Service != nil {
-		tx, err := d.Service.Transaction(ctx, e.SafeTxHash)
+		x, err := d.Service.Transaction(ctx, e.SafeTxHash)
 		// A service that fails says nothing about the transaction, as a node doesn't.
 		if txservice.Unavailable(err) {
 			d.fail(fmt.Errorf("getting Safe transaction %s from the Safe Transaction Service: %w", e.SafeTxHash, err))
@@ -119,8 +119,8 @@ func (d *decoder) decodeSources(ctx context.Context, i int) (Source, *safenet.Sa
 		if err != nil && !errors.Is(err, txservice.ErrNotFound) {
 			d.warn(fmt.Errorf("getting Safe transaction %s from the Safe Transaction Service: %w", e.SafeTxHash, err))
 		}
-		if err == nil && matches(tx, e.SafeTxHash) {
-			return SourceService, tx
+		if err == nil && matches(x.Transaction, e.SafeTxHash) {
+			return SourceService, x.Transaction
 		}
 	}
 	if nonceErr != nil {
@@ -208,7 +208,7 @@ func (d *decoder) nonceAt(ctx context.Context, block uint64) (*big.Int, error) {
 	next, ok := d.nexts[block]
 	if !ok {
 		var err error
-		next, err = d.readNonce(ctx, d.safe, ethrpc.BlockNumber(block))
+		next, err = d.ReadNonce(ctx, d.safe, ethrpc.BlockNumber(block))
 		if err != nil {
 			d.warn(err)
 		}
@@ -333,8 +333,13 @@ func (d *decoder) byHash(i int, inputs []ethrpc.Bytes, nonces []*big.Int) map[et
 		for j := range nonces {
 			tx := *decoded
 			tx.Nonce = nonces[(next+j)%len(nonces)]
-			// The fields are ABI words, so they can be hashed before matches checks them.
-			if hash := tx.Hash(); logged[hash] && txs[hash] == nil && matches(&tx, hash) {
+			// The fields are ABI words, so they can be hashed before matches checks them. A
+			// Safe before 1.3.0 logs the hash in a domain without the chain ID.
+			hash := tx.Hash()
+			if !logged[hash] {
+				hash = tx.LegacyHash()
+			}
+			if logged[hash] && txs[hash] == nil && matches(&tx, hash) {
 				txs[hash], next = &tx, next+j+1
 				break
 			}

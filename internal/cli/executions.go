@@ -37,8 +37,9 @@ type historyReport struct {
 	// it, unless a delegate call changed it.
 	Nonce *big.Int `json:"nonce"`
 	// Complete is whether the executions account for every nonce below Nonce, and
-	// don't show that a delegate call set it back, and Missing are the ranges of
-	// those that they don't use, or null if the nonce is too large to list them.
+	// nothing shows that a delegate call or a module changed it, and Missing are
+	// the ranges of those that they don't use, or null if the nonce is too large to
+	// list them.
 	Complete bool                    `json:"complete"`
 	Missing  []executions.NonceRange `json:"missingNonces"`
 	// Scanned are the ranges of blocks whose logs were scanned for the executions
@@ -61,8 +62,9 @@ type serviceSource struct {
 // execution is an execution in the output of `arbot executions`.
 type execution struct {
 	executions.Execution
-	// Proposal is whether the Safe transaction is the request's own, whose effects
-	// aren't evidence (§ 3.6). It is left out if it isn't.
+	// Proposal is whether the Safe transaction is the request's own, whose
+	// execution, in or before the Safe block, is onchain data (§ 2.8). It is left
+	// out if it isn't.
 	Proposal bool `json:"proposal,omitempty"`
 	// Target and Calls are the account that the transaction's own call is to, and
 	// the calls that the transaction makes, as arbot calls reports them, with
@@ -85,8 +87,8 @@ func executionsCommand(ctx context.Context, e *env, args []string) error {
 		fmt.Fprintf(out, "Usage: %s executions [flags] -request-file <path>\n\n", e.progname)
 		fmt.Fprintf(out, "Lists the Safe transactions that the Safe of a request executed, from the Safe's chain, as of the\n")
 		fmt.Fprintf(out, "request's Safe block: the ExecutionSuccess and ExecutionFailure events of the Safe in the last -blocks\n")
-		fmt.Fprintf(out, "blocks up to it, without the transaction's own effects or anything later. It searches that range\n")
-		fmt.Fprintf(out, "only, so an execution before it isn't listed. Executions by modules aren't listed.\n\n")
+		fmt.Fprintf(out, "blocks up to it, without anything later. It searches that range only, so an execution before it isn't\n")
+		fmt.Fprintf(out, "listed. Executions by modules aren't listed.\n\n")
 		fmt.Fprintf(out, "The events only have the hash of each Safe transaction, so the command decodes the transaction from\n")
 		fmt.Fprintf(out, "the first source that has one with that hash, and reports the source:\n\n")
 		fmt.Fprintf(out, "  event     the SafeMultiSigTransaction event that SafeL2 logs\n")
@@ -95,21 +97,26 @@ func executionsCommand(ctx context.Context, e *env, args []string) error {
 		fmt.Fprintf(out, "  service   the Safe Transaction Service (see the txServices setting, where an empty URL leaves it\n")
 		fmt.Fprintf(out, "            out), an offchain source\n\n")
 		fmt.Fprintf(out, "A transaction is only reported if its EIP-712 hash is the one that the Safe logged, whichever the\n")
-		fmt.Fprintf(out, "source. The calldata and traces have no nonce, so it is worked out from the Safe's nonce at the last\n")
-		fmt.Fprintf(out, "block. An execution nested in another logs first, so the nonces of the other executions of its block\n")
-		fmt.Fprintf(out, "are tried too. A nonce that the node fails to read, such as at a block whose state it doesn't keep,\n")
-		fmt.Fprintf(out, "leaves them out with a warning, and fails the command only if no other source has the transaction.\n")
-		fmt.Fprintf(out, "Otherwise, a transaction that no source has is an unknown transaction, or null with -json.\n")
-		fmt.Fprintf(out, "The text output shows the selector and length of the data, and -json has all of it. The execution\n")
-		fmt.Fprintf(out, "of the request's own Safe transaction, if it was executed by the Safe block, is marked, since its\n")
-		fmt.Fprintf(out, "effects aren't evidence (§ 3.6).\n\n")
+		fmt.Fprintf(out, "source, in the domain of Safe 1.3.0 and later, or in the older one of 1.1.1 and 1.2.0, without the\n")
+		fmt.Fprintf(out, "chain ID. Safe 1.0.0 logs nothing when a transaction succeeds, so its executions aren't listed. The\n")
+		fmt.Fprintf(out, "calldata and traces have no nonce, so it is worked out from the Safe's nonce at the last block. An\n")
+		fmt.Fprintf(out, "execution nested in another logs first, so the nonces of the other executions of its block are tried\n")
+		fmt.Fprintf(out, "too. A nonce that the node fails to read, such as at a block whose state it doesn't keep, leaves them\n")
+		fmt.Fprintf(out, "out with a warning, and fails the command only if no other source has the transaction. Otherwise, a\n")
+		fmt.Fprintf(out, "transaction that no source has is an unknown transaction, or null with -json.\n")
+		fmt.Fprintf(out, "The text output is a table of the block, its time, onchain transaction, result, Safe transaction hash,\n")
+		fmt.Fprintf(out, "source, nonce, target, value, and operation of each execution, and the selector and length of its\n")
+		fmt.Fprintf(out, "data, and -json has all of it. The execution of the request's own Safe transaction, if it was executed\n")
+		fmt.Fprintf(out, "by the Safe block, is marked: it happened before the proposal, so it is onchain data (§ 2.8), and\n")
+		fmt.Fprintf(out, "arbot status reports its timing.\n\n")
 		fmt.Fprintf(out, "With -calls, it also lists the calls that each known transaction makes, as arbot calls lists those\n")
 		fmt.Fprintf(out, "of a request's transaction, with the accounts that they are to as of the request's Safe block: delegate\n")
 		fmt.Fprintf(out, "calls to MultiSend contracts decoded into their calls, and each call's data decoded as a well-known\n")
 		fmt.Fprintf(out, "function, if it is one, such as an ERC-20 transfer, or a Safe's execTransaction and the call it makes.\n")
 		fmt.Fprintf(out, "The refund call is the largest refund that a transaction allows, and the payment is what it paid. The\n")
-		fmt.Fprintf(out, "calls of a failed execution had no effect. With -json, a call to a CreateCall of a § 2.1 version has\n")
-		fmt.Fprintf(out, "the address of the contract that it deploys with CREATE2, as arbot calls has it, but not with CREATE,\n")
+		fmt.Fprintf(out, "calls of a failed execution had no effect. The text output lists each transaction's calls in a table\n")
+		fmt.Fprintf(out, "of its own, with their functions. With -json, a call to a CreateCall of a § 2.1 version has the\n")
+		fmt.Fprintf(out, "address of the contract that it deploys with CREATE2, as arbot calls has it, but not with CREATE,\n")
 		fmt.Fprintf(out, "since that depends on the deployer's nonce when the transaction was executed, not at the Safe block.\n\n")
 		fmt.Fprintf(out, "With -all, it lists the executions up to the request's Safe block instead, which a scan of the Safe's\n")
 		fmt.Fprintf(out, "logs can't reach on public nodes. It needs the Safe Transaction Service, an offchain source that it\n")
@@ -129,20 +136,25 @@ func executionsCommand(ctx context.Context, e *env, args []string) error {
 		fmt.Fprintf(out, "public node times out, is a warning, and leaves its nonces missing. The history is complete if none\n")
 		fmt.Fprintf(out, "are, the nonces of the executions found don't show that a delegate call set the nonce back, and the\n")
 		fmt.Fprintf(out, "Safe's nonce at the end of each block with a delegate call, other than to MultiSendCallOnly, which\n")
-		fmt.Fprintf(out, "only makes calls, is one above the highest nonce of the block's executions, with an official Safe\n")
-		fmt.Fprintf(out, "singleton, of a § 2.1 version or of 1.0.0, 1.1.1, or 1.2.0, as a delegate call can set the nonce, and\n")
-		fmt.Fprintf(out, "the singleton, to anything. An unknown execution, which may be such a delegate call, leaves it\n")
-		fmt.Fprintf(out, "incomplete, and so does that nonce or singleton if the node can't read it, such as at a block whose\n")
-		fmt.Fprintf(out, "state it doesn't keep, though a rate limit fails the command. A Safe that the service doesn't know is\n")
-		fmt.Fprintf(out, "a warning, and the scans look for all of its executions.\n")
-		fmt.Fprintf(out, "Executions by modules don't use nonces, and the service doesn't list them, so they aren't listed. But\n")
-		fmt.Fprintf(out, "a module, which a Safe transaction can enable and call, can change the nonce, so a complete history\n")
-		fmt.Fprintf(out, "doesn't rule out that a module did.\n\n")
+		fmt.Fprintf(out, "only makes calls, with an execution by Safe 1.1.1 or 1.2.0, where a call to the Safe itself can\n")
+		fmt.Fprintf(out, "replace the singleton, or with an execution by a module, is one above the highest nonce of the\n")
+		fmt.Fprintf(out, "executions found up to it, with an official Safe singleton, of a § 2.1 version or of 1.0.0, 1.1.1, or\n")
+		fmt.Fprintf(out, "1.2.0, and so is its nonce at the Safe block, as a delegate call or a module can set the nonce, and a\n")
+		fmt.Fprintf(out, "delegate call the singleton, to anything. An unknown execution, which may be such a delegate call,\n")
+		fmt.Fprintf(out, "leaves it incomplete, and so does that nonce or singleton if the node can't read it, such as at a\n")
+		fmt.Fprintf(out, "block whose state it doesn't keep, though a rate limit fails the command. A Safe that the service\n")
+		fmt.Fprintf(out, "doesn't know is a warning, and the scans look for all of its executions. Executions by modules don't\n")
+		fmt.Fprintf(out, "use nonces, and the service doesn't list them, so they aren't listed, and only those in the blocks\n")
+		fmt.Fprintf(out, "that it reads are checked. A module, which a Safe transaction can enable and call, can change the\n")
+		fmt.Fprintf(out, "nonce in another block, so a complete history doesn't rule out that a module did.\n\n")
 		fmt.Fprintf(out, "It also reports the block that created the Safe's account, if the service names the transaction and the\n")
 		fmt.Fprintf(out, "chain confirms that the account got its code in that block, which needs a node that serves the code at\n")
 		fmt.Fprintf(out, "old blocks, or else, if a scan starts at it, the first block with the Safe's code. The transaction\n")
 		fmt.Fprintf(out, "itself is only reported if it is bound to the account: its receipt names the account as the contract\n")
-		fmt.Fprintf(out, "that it created, or has the account's ProxyCreation event from an official proxy factory.\n\n")
+		fmt.Fprintf(out, "that it created, or has the account's ProxyCreation event from an official 1.0.0, 1.1.1, 1.3.0, 1.4.1,\n")
+		fmt.Fprintf(out, "or 1.5.0 proxy factory.\n\n")
+		fmt.Fprintf(out, "Each execution, and with -all the creation, has the time of its block. The command reads the header of\n")
+		fmt.Fprintf(out, "each such block once, and fails if it can't.\n\n")
 		flags.PrintDefaults()
 	}
 	if err := parse(flags, args, 0); err != nil {
@@ -175,13 +187,27 @@ func executionsCommand(ctx context.Context, e *env, args []string) error {
 			Scanned: history.Scanned, Rejected: history.Rejected, Creation: history.Creation,
 		}
 		found = history.Executions
-		if !history.Complete() {
+		// FindAll warns about anything else that leaves the history incomplete.
+		if len(history.Missing) > 0 {
 			finder.Warn(fmt.Errorf("the executions found don't account for every nonce below the Safe's nonce %s at block %d", history.Nonce, ref.SafeBlock))
 		}
 	} else {
 		var err error
 		if found, err = finder.Find(ctx, ref.Safe, ethrpc.BlockNumber(*fromBlock), ethrpc.BlockNumber(ref.SafeBlock)); err != nil {
 			return err
+		}
+	}
+	// The client reads each block's header once, for all of its executions and the
+	// creation.
+	for i := range found {
+		x := &found[i]
+		if x.BlockTime, err = ref.eth.BlockTime(ctx, ethrpc.BlockNumber(x.Block)); err != nil {
+			return fmt.Errorf("reading the time of block %d: %w", x.Block, err)
+		}
+	}
+	if h := report.History; h != nil && h.Creation != nil {
+		if h.Creation.BlockTime, err = ref.eth.BlockTime(ctx, ethrpc.BlockNumber(h.Creation.Block)); err != nil {
+			return fmt.Errorf("reading the time of block %d, where the Safe's account was created: %w", h.Creation.Block, err)
 		}
 	}
 	report.Executions = make([]execution, len(found))
@@ -220,7 +246,7 @@ func executionsCommand(ctx context.Context, e *env, args []string) error {
 		return err
 	}
 	if proposal != nil {
-		fmt.Fprintf(e.stdout, "\nThe execution in block %d, transaction %s, is of the request's own Safe transaction, whose effects aren't evidence (§ 3.6).\n", proposal.Block, proposal.TxHash)
+		fmt.Fprintf(e.stdout, "\nThe execution in block %d, transaction %s, is of the request's own Safe transaction, before the proposal, so it is onchain data (§ 2.8).\n", proposal.Block, proposal.TxHash)
 	}
 	if h := report.History; h != nil && len(h.Rejected) > 0 {
 		fmt.Fprintf(e.stdout, "\nRejected\n\n")
@@ -273,11 +299,11 @@ func writeHistory(e *env, report *executionsReport) {
 	case c == nil:
 		fmt.Fprintf(e.stdout, "Creation: unknown\n")
 	case c.TxHash == nil:
-		fmt.Fprintf(e.stdout, "Created in block %d, by a transaction that arbot doesn't bind to the account\n", c.Block)
+		fmt.Fprintf(e.stdout, "Created in block %d (%s), by a transaction that arbot doesn't bind to the account\n", c.Block, c.BlockTime.Format(time.RFC3339))
 	case c.Factory != nil:
-		fmt.Fprintf(e.stdout, "Created in block %d, transaction %s (ProxyCreation event of %s)\n", c.Block, *c.TxHash, c.Factory)
+		fmt.Fprintf(e.stdout, "Created in block %d (%s), transaction %s (ProxyCreation event of %s)\n", c.Block, c.BlockTime.Format(time.RFC3339), *c.TxHash, c.Factory)
 	default:
-		fmt.Fprintf(e.stdout, "Created in block %d, transaction %s (contract creation)\n", c.Block, *c.TxHash)
+		fmt.Fprintf(e.stdout, "Created in block %d (%s), transaction %s (contract creation)\n", c.Block, c.BlockTime.Format(time.RFC3339), *c.TxHash)
 	}
 	fmt.Fprintln(e.stdout)
 }
@@ -285,13 +311,13 @@ func writeHistory(e *env, report *executionsReport) {
 // writeExecutions writes a table of executions.
 func writeExecutions(e *env, found []executions.Execution) error {
 	w := tabwriter.NewWriter(e.stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "BLOCK\tTRANSACTION\tRESULT\tSAFE TX HASH\tSOURCE\tNONCE\tTO\tVALUE\tOPERATION\tDATA")
+	fmt.Fprintln(w, "BLOCK\tTIME\tTRANSACTION\tRESULT\tSAFE TX HASH\tSOURCE\tNONCE\tTO\tVALUE\tOPERATION\tDATA")
 	for _, x := range found {
 		result := "failure"
 		if x.Success {
 			result = "success"
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t", x.Block, x.TxHash, result, x.SafeTxHash)
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t", x.Block, x.BlockTime.Format(time.RFC3339), x.TxHash, result, x.SafeTxHash)
 		if tx := x.Transaction; tx != nil {
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", x.Source, tx.Nonce, tx.To, tx.Value, tx.Operation, summarizeData(tx.Data))
 		} else {
