@@ -40,6 +40,14 @@ env:
 
 jobs:
   fast-forward:
+    # Only run in the production repository, and for a review, only on a pull
+    # request from the release branch. Check suites and dispatches don't say
+    # which repository the pull request is from, so the script checks that.
+    if: >-
+      github.repository == 'safe-research/safenet-arbitration-bot'
+      && (github.event_name != 'pull_request_review'
+        || (github.event.pull_request.head.repo.full_name == 'safe-research-dev/safenet-arbitration-bot'
+          && github.event.pull_request.head.ref == 'main'))
     runs-on: ubuntu-latest
     steps:
       # GitHub doesn't pass secrets to workflows that a pull request from a fork
