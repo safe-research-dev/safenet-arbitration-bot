@@ -10,11 +10,23 @@
 #
 # The job never checks out the pull request's code: it only reads the pull
 # request with the GitHub API and moves the ref.
+#
+# Runs that a pull request from a fork triggers, such as its CI and its
+# reviews, get no secrets and a read-only token, even after a maintainer
+# approves them. So this workflow doesn't run on them, but on their completion
+# with `workflow_run`, which runs here, from the default branch, with secrets:
+# - `ci` finishing, for when the checks are the last requirement to pass;
+# - `release-review` finishing, which relays reviews, for when an approval is.
+# It also runs on `check_suite` for checks from apps other than GitHub Actions,
+# whose check suites don't trigger workflows, and on manual dispatch. It never
+# trusts the triggering run: it finds the pull request by its head commit and
+# checks it with the API.
 name: fast-forward-release
 
 on:
-  pull_request_review:
-    types: [submitted]
+  workflow_run:
+    workflows: [ci, release-review]
+    types: [completed]
   check_suite:
     types: [completed]
   workflow_dispatch:
@@ -40,65 +52,45 @@ env:
 
 jobs:
   fast-forward:
-    # Only run in the production repository, and for a review, only on a pull
-    # request from the release branch. Check suites and dispatches don't say
-    # which repository the pull request is from, so the script checks that.
+    # Only run in the production repository, and for a workflow run, only on
+    # one for the release branch. Check suites and dispatches don't say which
+    # repository the pull request is from, so the script checks that.
     if: >-
       github.repository == 'safe-research/safenet-arbitration-bot'
-      && (github.event_name != 'pull_request_review'
-        || (github.event.pull_request.head.repo.full_name == 'safe-research-dev/safenet-arbitration-bot'
-          && github.event.pull_request.head.ref == 'main'))
+      && (github.event_name != 'workflow_run'
+        || (github.event.workflow_run.head_repository.full_name == 'safe-research-dev/safenet-arbitration-bot'
+          && github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-latest
     steps:
-      # GitHub doesn't pass secrets to workflows that a pull request from a fork
-      # triggers, such as `pull_request_review` on the release pull request.
-      # Skip those runs rather than fail them: the `check_suite` event or a
-      # manual dispatch fast-forwards instead.
-      - name: Check Secrets
-        id: secrets
-        env:
-          APP_ID: ${{ secrets.APP_ID }}
-          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
-        run: |
-          if [ -z "$APP_ID" ] || [ -z "$APP_PRIVATE_KEY" ]; then
-            echo "::notice::The App secrets aren't available to this run (event: $GITHUB_EVENT_NAME); skipping."
-            echo "available=false" >>"$GITHUB_OUTPUT"
-          else
-            echo "available=true" >>"$GITHUB_OUTPUT"
-          fi
-
       - name: Create App Token
         id: app-token
-        if: ${{ steps.secrets.outputs.available == 'true' }}
         uses: actions/create-github-app-token@v1
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
 
       - name: Fast-Forward Main
-        if: ${{ steps.secrets.outputs.available == 'true' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
-          EVENT_PR_NUMBER: ${{ github.event.pull_request.number }}
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
-          SUITE_HEAD_SHA: ${{ github.event.check_suite.head_sha }}
+          HEAD_SHA_HINT: ${{ github.event.check_suite.head_sha || github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
 
-          # Resolve the pull request from the event, the dispatch input, or,
-          # for a check suite, the open release pull request whose head is the
-          # suite's commit. A check suite's own `pull_requests` list is empty
-          # for pull requests from forks, hence the lookup.
-          pr_number="${EVENT_PR_NUMBER:-${INPUT_PR_NUMBER:-}}"
-          if [ -z "$pr_number" ] && [ -n "${SUITE_HEAD_SHA:-}" ]; then
+          # Resolve the pull request from the dispatch input, or, for a check
+          # suite or workflow run, the open release pull request whose head is
+          # its commit. Their own `pull_requests` lists are empty for pull
+          # requests from forks, hence the lookup.
+          pr_number="${INPUT_PR_NUMBER:-}"
+          if [ -z "$pr_number" ] && [ -n "${HEAD_SHA_HINT:-}" ]; then
             pr_number=$(gh api -X GET "repos/$REPO/pulls" \
               -f state=open \
               -f base="$BASE_BRANCH" \
               -f head="$RELEASE_OWNER:$RELEASE_BRANCH" \
               -F per_page=100 \
               | jq -r \
-                --arg sha "$SUITE_HEAD_SHA" \
+                --arg sha "$HEAD_SHA_HINT" \
                 --arg repo "$RELEASE_REPO" \
                 --arg ref "$RELEASE_BRANCH" \
                 'map(select(.head.sha == $sha
