@@ -1,0 +1,152 @@
+# Fast-forwards `main` of the production repository to
+# `safe-research-dev/safenet-arbitration-bot:main` once the cross-fork release
+# pull request from that branch meets every requirement of the branch
+# protection rules and rulesets of `main` (approvals, code owner reviews, and
+# status checks), which GitHub reports as a `mergeable_state` of `clean`.
+#
+# The update is a strict fast-forward: GitHub refuses it if `main` has commits
+# that the release doesn't have, such as an un-synced hotfix, so the release
+# pull request must be brought up to date first.
+#
+# The job never checks out the pull request's code: it only reads the pull
+# request with the GitHub API and moves the ref.
+name: fast-forward-release
+
+on:
+  pull_request_review:
+    types: [submitted]
+  check_suite:
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Number of the release pull request to fast-forward main to
+        required: true
+        type: number
+
+# The job authenticates as the GitHub App, not with the workflow's token.
+permissions: {}
+
+# Approvals and check completions that arrive together queue rather than race.
+concurrency:
+  group: fast-forward-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_REPO: safe-research-dev/safenet-arbitration-bot
+  RELEASE_OWNER: safe-research-dev
+  RELEASE_BRANCH: main
+  BASE_BRANCH: main
+
+jobs:
+  fast-forward:
+    runs-on: ubuntu-latest
+    steps:
+      # GitHub doesn't pass secrets to workflows that a pull request from a fork
+      # triggers, such as `pull_request_review` on the release pull request.
+      # Skip those runs rather than fail them: the `check_suite` event or a
+      # manual dispatch fast-forwards instead.
+      - name: Check Secrets
+        id: secrets
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+        run: |
+          if [ -z "$APP_ID" ] || [ -z "$APP_PRIVATE_KEY" ]; then
+            echo "::notice::The App secrets aren't available to this run (event: $GITHUB_EVENT_NAME); skipping."
+            echo "available=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "available=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      - name: Create App Token
+        id: app-token
+        if: ${{ steps.secrets.outputs.available == 'true' }}
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
+      - name: Fast-Forward Main
+        if: ${{ steps.secrets.outputs.available == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          EVENT_PR_NUMBER: ${{ github.event.pull_request.number }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+          SUITE_HEAD_SHA: ${{ github.event.check_suite.head_sha }}
+        run: |
+          set -euo pipefail
+
+          # Resolve the pull request from the event, the dispatch input, or,
+          # for a check suite, the open release pull request whose head is the
+          # suite's commit. A check suite's own `pull_requests` list is empty
+          # for pull requests from forks, hence the lookup.
+          pr_number="${EVENT_PR_NUMBER:-${INPUT_PR_NUMBER:-}}"
+          if [ -z "$pr_number" ] && [ -n "${SUITE_HEAD_SHA:-}" ]; then
+            pr_number=$(gh api -X GET "repos/$REPO/pulls" \
+              -f state=open \
+              -f base="$BASE_BRANCH" \
+              -f head="$RELEASE_OWNER:$RELEASE_BRANCH" \
+              -F per_page=100 \
+              | jq -r \
+                --arg sha "$SUITE_HEAD_SHA" \
+                --arg repo "$RELEASE_REPO" \
+                --arg ref "$RELEASE_BRANCH" \
+                'map(select(.head.sha == $sha
+                    and .head.repo.full_name == $repo
+                    and .head.ref == $ref))
+                  | first | .number // empty')
+          fi
+          if [ -z "$pr_number" ]; then
+            echo "No release pull request matches this event; nothing to do."
+            exit 0
+          fi
+          if ! [[ "$pr_number" =~ ^[0-9]+$ ]]; then
+            echo "::warning::Invalid pull request number: $pr_number"
+            exit 0
+          fi
+          echo "Release pull request: #$pr_number"
+
+          # GitHub computes `mergeable_state` in the background and reports
+          # `unknown` until it has.
+          for attempt in 1 2 3 4 5; do
+            pr=$(gh api "repos/$REPO/pulls/$pr_number")
+            state=$(jq -r '.mergeable_state' <<<"$pr")
+            [ "$state" != "unknown" ] && break
+            echo "mergeable_state is unknown (attempt $attempt of 5)."
+            [ "$attempt" -lt 5 ] && sleep 3
+          done
+
+          head_repo=$(jq -r '.head.repo.full_name // ""' <<<"$pr")
+          head_ref=$(jq -r '.head.ref' <<<"$pr")
+          head_sha=$(jq -r '.head.sha' <<<"$pr")
+          base_ref=$(jq -r '.base.ref' <<<"$pr")
+          pr_state=$(jq -r '.state' <<<"$pr")
+
+          if [ "$pr_state" != "open" ]; then
+            echo "#$pr_number is $pr_state; nothing to do."
+            exit 0
+          fi
+          if [ "$head_repo" != "$RELEASE_REPO" ] || [ "$head_ref" != "$RELEASE_BRANCH" ]; then
+            echo "#$pr_number is from $head_repo:$head_ref, not $RELEASE_REPO:$RELEASE_BRANCH; nothing to do."
+            exit 0
+          fi
+          if [ "$base_ref" != "$BASE_BRANCH" ]; then
+            echo "#$pr_number targets $base_ref, not $BASE_BRANCH; nothing to do."
+            exit 0
+          fi
+          if [ "$state" != "clean" ]; then
+            echo "#$pr_number isn't ready: mergeable_state is $state. Waiting for approvals or checks."
+            exit 0
+          fi
+
+          # `force=false` makes GitHub refuse any update that isn't a
+          # fast-forward, such as when main has diverged from the release.
+          echo "Fast-forwarding $BASE_BRANCH to $head_sha (#$pr_number)."
+          if ! gh api --method PATCH "repos/$REPO/git/refs/heads/$BASE_BRANCH" \
+            -f sha="$head_sha" -F force=false; then
+            echo "::error::GitHub refused to fast-forward $BASE_BRANCH to $head_sha. Has $BASE_BRANCH diverged from $RELEASE_REPO:$RELEASE_BRANCH?"
+            exit 1
+          fi
+          echo "$BASE_BRANCH is now at $head_sha."
