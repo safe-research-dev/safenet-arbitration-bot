@@ -1,9 +1,16 @@
 # Fast-forwards `main` of the production repository to
 # `safe-research-dev/safenet-arbitration-bot:main` once the cross-fork release
-# pull request from that branch meets every requirement of the branch
-# protection rules and rulesets of `main` (approvals, code owner reviews, and
-# status checks), which GitHub reports as a `mergeable_state` of `clean`, and
-# someone with write access has approved the pull request's head commit itself.
+# pull request from that branch meets every requirement of the rulesets and
+# branch protection of `main`, and someone with write access has approved the
+# pull request's head commit itself. GitHub can't report that as a
+# `mergeable_state` of `clean`, since nobody can merge the pull request: the
+# ruleset that keeps everyone but the deploy key from updating `main`, and
+# rebase merging with signed commits required, block it. So the workflow
+# checks the requirements itself: no conflicts, every check of the head commit
+# passed, including the required ones, GitHub's review decision, which covers
+# the required approvals and code owner reviews, and resolved conversations if
+# the rules require them. It stops at a rule of a type it doesn't check, such
+# as a merge queue, rather than ignore it.
 #
 # The update is a strict fast-forward: GitHub refuses it if `main` has commits
 # that the release doesn't have, such as an un-synced hotfix, so the release
@@ -91,7 +98,10 @@ jobs:
           && github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     permissions:
+      checks: read
+      contents: read
       pull-requests: read
+      statuses: read
     outputs:
       ready: ${{ steps.check.outputs.ready }}
       pr-number: ${{ steps.check.outputs.pr-number }}
@@ -150,13 +160,14 @@ jobs:
           fi
           echo "Release pull request: #$pr_number"
 
-          # GitHub computes `mergeable_state` in the background and reports
-          # `unknown` until it has.
+          # GitHub computes `mergeable` and `mergeable_state` in the
+          # background and reports null and `unknown` until it has.
           for attempt in 1 2 3 4 5; do
             pr=$(gh api "repos/$REPO/pulls/$pr_number")
             state=$(jq -r '.mergeable_state' <<<"$pr")
-            [ "$state" != "unknown" ] && break
-            echo "mergeable_state is unknown (attempt $attempt of 5)."
+            mergeable=$(jq -r '.mergeable' <<<"$pr")
+            [ "$state" != "unknown" ] && [ "$mergeable" != "null" ] && break
+            echo "mergeable_state is $state, mergeable is $mergeable (attempt $attempt of 5)."
             [ "$attempt" -lt 5 ] && sleep 3
           done
 
@@ -178,15 +189,123 @@ jobs:
             echo "#$pr_number targets $base_ref, not $BASE_BRANCH; nothing to do."
             exit 0
           fi
-          if [ "$state" != "clean" ]; then
-            echo "#$pr_number isn't ready: mergeable_state is $state. Waiting for approvals or checks."
+
+          # `mergeable_state` is never `clean` here: the ruleset that lets no
+          # one but the deploy key update `main`, and rebase merging with
+          # signed commits required, keep the pull request from being merged,
+          # so GitHub reports `blocked` even once every other requirement is
+          # met. So the script accepts `blocked`, and checks the requirements
+          # of `main`'s rules itself below. Every other state, such as
+          # `dirty`, `behind`, `unstable`, or `draft`, means it isn't ready.
+          case "$state" in
+            clean | blocked | has_hooks) ;;
+            *)
+              echo "#$pr_number isn't ready: mergeable_state is $state."
+              exit 0
+              ;;
+          esac
+          if [ "$mergeable" != "true" ]; then
+            echo "#$pr_number isn't ready: mergeable is $mergeable."
             exit 0
           fi
 
-          # `clean` depends on how `main`'s rules are set up, such as whether
-          # they dismiss stale approvals, so also require that no reviewer's
-          # latest decision requests changes, and that someone with write
-          # access approved the head commit itself.
+          # The rules of `main`, from every active ruleset. The script only
+          # knows how to check some types of rules, and stops at any other,
+          # such as a merge queue or required deployments, rather than ignore
+          # it.
+          rules=$(gh api "repos/$REPO/rules/branches/$BASE_BRANCH?per_page=100")
+          unchecked=$(jq -r '[.[].type] | unique
+              | map(select(IN("creation", "update", "deletion",
+                  "non_fast_forward", "required_linear_history",
+                  "required_signatures", "pull_request",
+                  "required_status_checks") | not))
+              | join(", ")' <<<"$rules")
+          if [ -n "$unchecked" ]; then
+            echo "::warning::$BASE_BRANCH has rules that this workflow doesn't check: $unchecked."
+            exit 0
+          fi
+
+          # The required status checks of the rulesets and of classic branch
+          # protection, each with the ID of the app that must report it, or
+          # null for any.
+          protection=$(gh api "repos/$REPO/branches/$BASE_BRANCH" --jq '.protection // {}')
+          required=$(jq -n --argjson rules "$rules" --argjson protection "$protection" \
+            '[($rules[] | select(.type == "required_status_checks")
+                | .parameters.required_status_checks[]
+                | {context, app: (.integration_id // null)}),
+              ($protection.required_status_checks.checks // [] | .[]
+                | {context, app: (.app_id // null)}),
+              ($protection.required_status_checks.contexts // [] | .[]
+                | {context: ., app: null})] | unique')
+
+          # Every check run and commit status of the head commit must have
+          # passed, required or not, and every required check must be one of
+          # them.
+          check_runs='[]'
+          for page in 1 2 3 4 5 6 7 8 9 10; do
+            batch=$(gh api "repos/$REPO/commits/$head_sha/check-runs?per_page=100&page=$page" --jq '.check_runs')
+            check_runs=$(jq -s 'add' <<<"$check_runs $batch")
+            [ "$(jq length <<<"$batch")" -lt 100 ] && break
+          done
+          statuses=$(gh api "repos/$REPO/commits/$head_sha/status?per_page=100" --jq '.statuses')
+          failing=$(jq -rn --argjson runs "$check_runs" --argjson statuses "$statuses" \
+            '[($runs[] | select(.status != "completed"
+                  or (.conclusion | IN("success", "neutral", "skipped") | not))
+                | .name),
+              ($statuses[] | select(.state != "success") | .context)]
+              | unique | join(", ")')
+          if [ -n "$failing" ]; then
+            echo "#$pr_number isn't ready: checks pending or failing: $failing."
+            exit 0
+          fi
+          missing=$(jq -rn --argjson required "$required" \
+              --argjson runs "$check_runs" --argjson statuses "$statuses" \
+            '[$required[] | . as $r
+                | select(([$runs[] | select(.name == $r.context
+                      and ($r.app == null or .app.id == $r.app))]
+                    + [$statuses[] | select(.context == $r.context
+                      and $r.app == null)]) | length == 0)
+                | .context] | unique | join(", ")')
+          if [ -n "$missing" ]; then
+            echo "#$pr_number isn't ready: required checks missing: $missing."
+            exit 0
+          fi
+
+          # GitHub's review decision covers the approvals and code owner
+          # reviews that the rules require; null means that they require
+          # none.
+          review=$(gh api graphql \
+            -f query='query($owner: String!, $name: String!, $number: Int!) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                  reviewDecision
+                  reviewThreads(first: 100) { totalCount nodes { isResolved } }
+                }
+              }
+            }' \
+            -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F number="$pr_number" \
+            --jq '.data.repository.pullRequest')
+          decision=$(jq -r '.reviewDecision // "NONE"' <<<"$review")
+          if [ "$decision" != "APPROVED" ] && [ "$decision" != "NONE" ]; then
+            echo "#$pr_number isn't ready: review decision is $decision."
+            exit 0
+          fi
+          threads_required=$(jq '[.[] | select(.type == "pull_request")
+              | .parameters.required_review_thread_resolution] | any' <<<"$rules")
+          unresolved=$(jq '.reviewThreads.totalCount > 100
+              or ([.reviewThreads.nodes[] | select(.isResolved | not)] | length > 0)' <<<"$review")
+          if [ "$threads_required" = "true" ] && [ "$unresolved" = "true" ]; then
+            echo "#$pr_number isn't ready: it has unresolved conversations."
+            exit 0
+          fi
+
+          # The review decision depends on how the rules are set up, such as
+          # whether they dismiss stale approvals, so also require that no
+          # reviewer's latest decision requests changes, and that as many
+          # people with write access as the rules require, and at least one,
+          # approved the head commit itself.
+          required_approvals=$(jq '[1, (.[] | select(.type == "pull_request")
+              | .parameters.required_approving_review_count)] | max' <<<"$rules")
           reviews='[]'
           for page in 1 2 3 4 5 6 7 8 9 10; do
             batch=$(gh api "repos/$REPO/pulls/$pr_number/reviews?per_page=100&page=$page")
@@ -201,18 +320,19 @@ jobs:
             exit 0
           fi
           approved_by=""
+          approvals=0
           for login in $(jq -r --arg sha "$head_sha" \
             '.[] | select(.state == "APPROVED" and .commit_id == $sha) | .user.login' <<<"$latest"); do
             permission=$(gh api "repos/$REPO/collaborators/$login/permission" --jq '.permission')
             case "$permission" in
               admin | maintain | write)
-                approved_by="$login"
-                break
+                approved_by="${approved_by:+$approved_by, }$login"
+                approvals=$((approvals + 1))
                 ;;
             esac
           done
-          if [ -z "$approved_by" ]; then
-            echo "#$pr_number has no approval of $head_sha by someone with write access; nothing to do."
+          if [ "$approvals" -lt "$required_approvals" ]; then
+            echo "#$pr_number has $approvals of $required_approvals approvals of $head_sha by someone with write access; nothing to do."
             exit 0
           fi
 
@@ -239,7 +359,10 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
+      checks: read
+      contents: read
       pull-requests: read
+      statuses: read
     steps:
       # This job can start well after `check`, such as when it waits for a
       # runner, so check the pull request again, and only go on if it is still
