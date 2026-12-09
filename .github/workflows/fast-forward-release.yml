@@ -60,6 +60,11 @@ jobs:
       && (github.event_name != 'workflow_run'
         || (github.event.workflow_run.head_repository.full_name == 'safe-research-dev/safenet-arbitration-bot'
           && github.event.workflow_run.head_branch == 'main'))
+    # The App's ID and private key are secrets of this environment alone, not
+    # of the repository, and its deployment branch policy only allows `main`,
+    # so no workflow on another branch can mint a token that moves `main`.
+    # `workflow_run` and `check_suite` runs run from the default branch.
+    environment: fast-forward-release
     runs-on: ubuntu-latest
     steps:
       - name: Create App Token
