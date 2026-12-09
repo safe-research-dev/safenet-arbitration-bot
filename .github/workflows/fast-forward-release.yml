@@ -18,18 +18,20 @@
 # with `workflow_run`, which runs here, from the default branch, with secrets:
 # - `ci` finishing, for when the checks are the last requirement to pass;
 # - `release-review` finishing, which relays reviews, for when an approval is.
-# It also runs on `check_suite` for checks from apps other than GitHub Actions,
-# whose check suites don't trigger workflows, and on manual dispatch. It never
-# trusts the triggering run: it finds the pull request by its head commit and
-# checks it with the API.
+# Checks of other apps can finish last too, but `check_suite` can't catch
+# them: GitHub doesn't trigger workflows for check suites of commits that
+# GitHub Actions has run on, which every release commit has. So a schedule
+# retries every 15 minutes, and a manual dispatch retries at once. It never
+# trusts the triggering run: it finds the pull request by its head commit, or
+# for a schedule, as the open release pull request, and checks it with the API.
 name: fast-forward-release
 
 on:
   workflow_run:
     workflows: [ci, release-review]
     types: [completed]
-  check_suite:
-    types: [completed]
+  schedule:
+    - cron: "*/15 * * * *"
   workflow_dispatch:
     inputs:
       pr_number:
@@ -50,18 +52,14 @@ jobs:
   # request is ready. Only a ready pull request reaches the job that has the
   # App's key.
   check:
-    # Only run in the production repository; for a workflow run, only on one
-    # for the release branch; and for a check suite, only on one of another
-    # app than GitHub Actions, whose suites `workflow_run` covers. Check suites
-    # and dispatches don't say which repository the pull request is from, so
-    # the script checks that.
+    # Only run in the production repository, and for a workflow run, only on
+    # one for the release branch. Schedules and dispatches don't say which
+    # repository the pull request is from, so the script checks that.
     if: >-
       github.repository == 'safe-research/safenet-arbitration-bot'
       && (github.event_name != 'workflow_run'
         || (github.event.workflow_run.head_repository.full_name == 'safe-research-dev/safenet-arbitration-bot'
           && github.event.workflow_run.head_branch == 'main'))
-      && (github.event_name != 'check_suite'
-        || github.event.check_suite.app.slug != 'github-actions')
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
@@ -76,26 +74,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
-          HEAD_SHA_HINT: ${{ github.event.check_suite.head_sha || github.event.workflow_run.head_sha }}
-        run: |
+          HEAD_SHA_HINT: ${{ github.event.workflow_run.head_sha }}
+        # The `fast-forward` job runs this script again right before it moves
+        # `main`, in case the pull request changed in between.
+        run: &check-script |
           set -euo pipefail
 
-          # Resolve the pull request from the dispatch input, or, for a check
-          # suite or workflow run, the open release pull request whose head is
-          # its commit. Their own `pull_requests` lists are empty for pull
-          # requests from forks, hence the lookup.
+          # Resolve the pull request from the dispatch input, or the open
+          # release pull request: for a workflow run, the one whose head is its
+          # commit, since its own `pull_requests` list is empty for pull
+          # requests from forks, and for a schedule, any.
           pr_number="${INPUT_PR_NUMBER:-}"
-          if [ -z "$pr_number" ] && [ -n "${HEAD_SHA_HINT:-}" ]; then
+          if [ -z "$pr_number" ]; then
             pr_number=$(gh api -X GET "repos/$REPO/pulls" \
               -f state=open \
               -f base="$BASE_BRANCH" \
               -f head="$RELEASE_OWNER:$RELEASE_BRANCH" \
               -F per_page=100 \
               | jq -r \
-                --arg sha "$HEAD_SHA_HINT" \
+                --arg sha "${HEAD_SHA_HINT:-}" \
                 --arg repo "$RELEASE_REPO" \
                 --arg ref "$RELEASE_BRANCH" \
-                'map(select(.head.sha == $sha
+                'map(select(($sha == "" or .head.sha == $sha)
                     and .head.repo.full_name == $repo
                     and .head.ref == $ref))
                   | first | .number // empty')
@@ -189,7 +189,7 @@ jobs:
     # The App's ID and private key are secrets of this environment alone, not
     # of the repository, and its deployment branch policy only allows `main`,
     # so no workflow on another branch can mint a token that moves `main`.
-    # `workflow_run` and `check_suite` runs run from the default branch.
+    # `workflow_run` and scheduled runs run from the default branch.
     environment: fast-forward-release
     # Runs for the same commit queue; a newer pending run that replaces an
     # older one moves `main` to the same commit, and runs for other commits
@@ -198,12 +198,28 @@ jobs:
       group: fast-forward-release-${{ needs.check.outputs.head-sha }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      pull-requests: read
     steps:
+      # This job can start well after `check`, such as when it waits for a
+      # runner, so check the pull request again, and only go on if it is still
+      # ready at the same commit.
+      - name: Check Release Pull Request Again
+        id: recheck
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          INPUT_PR_NUMBER: ${{ needs.check.outputs.pr-number }}
+          HEAD_SHA_HINT: ""
+        run: *check-script
+
       # The App needs `workflows` to move `main` onto commits that change
       # `.github/workflows/`, which releases do.
       - name: Create App Token
         id: app-token
+        if: >-
+          steps.recheck.outputs.ready == 'true'
+          && steps.recheck.outputs.head-sha == needs.check.outputs.head-sha
         uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ secrets.APP_ID }}
@@ -212,6 +228,7 @@ jobs:
           permission-workflows: write
 
       - name: Fast-Forward Main
+        if: ${{ steps.app-token.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
