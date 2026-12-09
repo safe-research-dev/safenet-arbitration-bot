@@ -16,9 +16,9 @@
 # it secret is what protects `main`, though: the signed-commits rule accepts
 # a signature verified for any GitHub account, so whoever holds the key can
 # push commits that they sign themselves, past the rules it bypasses. It reads
-# the pull request with the workflow's own token. Neither job checks out the pull request's code or runs it: they read
-# it with the GitHub API, and the fast-forward only fetches its commits into
-# a bare repository to push them.
+# the pull request with the workflow's own token. Neither job checks out the
+# pull request's code or runs it: they read it with the GitHub API, and the
+# fast-forward only fetches its commits into a bare repository to push them.
 #
 # This relies on settings of the production organization and repository that
 # this file can't enforce:
@@ -70,14 +70,13 @@ jobs:
   # request is ready. Only a ready pull request reaches the job that has the
   # deploy key.
   check:
-    # Only run in the production repository, and for a workflow run, only on
-    # one for the release branch. Schedules and dispatches don't say which
-    # repository the pull request is from, so the script checks that.
-    if: >-
-      github.repository == 'safe-research/safenet-arbitration-bot'
-      && (github.event_name != 'workflow_run'
-        || (github.event.workflow_run.head_repository.full_name == 'safe-research-dev/safenet-arbitration-bot'
-          && github.event.workflow_run.head_branch == 'main'))
+    # Only run in the production repository. A workflow run isn't filtered by
+    # its head repository or branch here: a skipped job logs nothing, and
+    # those fields didn't match for a run of `release-review` on the release
+    # pull request. The script matches the pull request by the run's head
+    # commit instead, and checks its repository and branch, so a run for
+    # another commit finds none and does nothing.
+    if: github.repository == 'safe-research/safenet-arbitration-bot'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
@@ -86,6 +85,17 @@ jobs:
       pr-number: ${{ steps.check.outputs.pr-number }}
       head-sha: ${{ steps.check.outputs.head-sha }}
     steps:
+      - name: Describe Triggering Run
+        if: github.event_name == 'workflow_run'
+        env:
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          echo "Workflow: $WORKFLOW ($EVENT)"
+          echo "Head: $HEAD_REPO $HEAD_BRANCH $HEAD_SHA"
       - name: Check Release Pull Request
         id: check
         env:
