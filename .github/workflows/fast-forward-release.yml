@@ -2,14 +2,15 @@
 # `safe-research-dev/safenet-arbitration-bot:main` once the cross-fork release
 # pull request from that branch meets every requirement of the branch
 # protection rules and rulesets of `main` (approvals, code owner reviews, and
-# status checks), which GitHub reports as a `mergeable_state` of `clean`.
+# status checks), which GitHub reports as a `mergeable_state` of `clean`, and
+# someone with write access has approved the pull request's head commit itself.
 #
 # The update is a strict fast-forward: GitHub refuses it if `main` has commits
 # that the release doesn't have, such as an un-synced hotfix, so the release
 # pull request must be brought up to date first.
 #
-# The job never checks out the pull request's code: it only reads the pull
-# request with the GitHub API and moves the ref.
+# Neither job checks out the pull request's code: they only read the pull
+# request with the GitHub API and move the ref.
 #
 # Runs that a pull request from a fork triggers, such as its CI and its
 # reviews, get no secrets and a read-only token, even after a maintainer
@@ -36,13 +37,7 @@ on:
         required: true
         type: number
 
-# The job authenticates as the GitHub App, not with the workflow's token.
 permissions: {}
-
-# Approvals and check completions that arrive together queue rather than race.
-concurrency:
-  group: fast-forward-release-${{ github.ref }}
-  cancel-in-progress: false
 
 env:
   RELEASE_REPO: safe-research-dev/safenet-arbitration-bot
@@ -51,32 +46,34 @@ env:
   BASE_BRANCH: main
 
 jobs:
-  fast-forward:
-    # Only run in the production repository, and for a workflow run, only on
-    # one for the release branch. Check suites and dispatches don't say which
-    # repository the pull request is from, so the script checks that.
+  # Decides, with the workflow's read-only token, whether the release pull
+  # request is ready. Only a ready pull request reaches the job that has the
+  # App's key.
+  check:
+    # Only run in the production repository; for a workflow run, only on one
+    # for the release branch; and for a check suite, only on one of another
+    # app than GitHub Actions, whose suites `workflow_run` covers. Check suites
+    # and dispatches don't say which repository the pull request is from, so
+    # the script checks that.
     if: >-
       github.repository == 'safe-research/safenet-arbitration-bot'
       && (github.event_name != 'workflow_run'
         || (github.event.workflow_run.head_repository.full_name == 'safe-research-dev/safenet-arbitration-bot'
           && github.event.workflow_run.head_branch == 'main'))
-    # The App's ID and private key are secrets of this environment alone, not
-    # of the repository, and its deployment branch policy only allows `main`,
-    # so no workflow on another branch can mint a token that moves `main`.
-    # `workflow_run` and `check_suite` runs run from the default branch.
-    environment: fast-forward-release
+      && (github.event_name != 'check_suite'
+        || github.event.check_suite.app.slug != 'github-actions')
     runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+      pr-number: ${{ steps.check.outputs.pr-number }}
+      head-sha: ${{ steps.check.outputs.head-sha }}
     steps:
-      - name: Create App Token
-        id: app-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-
-      - name: Fast-Forward Main
+      - name: Check Release Pull Request
+        id: check
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
           HEAD_SHA_HINT: ${{ github.event.check_suite.head_sha || github.event.workflow_run.head_sha }}
@@ -146,12 +143,89 @@ jobs:
             exit 0
           fi
 
+          # `clean` depends on how `main`'s rules are set up, such as whether
+          # they dismiss stale approvals, so also require that no reviewer's
+          # latest decision requests changes, and that someone with write
+          # access approved the head commit itself.
+          reviews='[]'
+          for page in 1 2 3 4 5 6 7 8 9 10; do
+            batch=$(gh api "repos/$REPO/pulls/$pr_number/reviews?per_page=100&page=$page")
+            reviews=$(jq -s 'add' <<<"$reviews $batch")
+            [ "$(jq length <<<"$batch")" -lt 100 ] && break
+          done
+          latest=$(jq '[.[] | select(.state == "APPROVED"
+                or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
+              | group_by(.user.login) | map(max_by(.submitted_at))' <<<"$reviews")
+          if [ "$(jq '[.[] | select(.state == "CHANGES_REQUESTED")] | length' <<<"$latest")" -gt 0 ]; then
+            echo "#$pr_number has changes requested; nothing to do."
+            exit 0
+          fi
+          approved_by=""
+          for login in $(jq -r --arg sha "$head_sha" \
+            '.[] | select(.state == "APPROVED" and .commit_id == $sha) | .user.login' <<<"$latest"); do
+            permission=$(gh api "repos/$REPO/collaborators/$login/permission" --jq '.permission')
+            case "$permission" in
+              admin | maintain | write)
+                approved_by="$login"
+                break
+                ;;
+            esac
+          done
+          if [ -z "$approved_by" ]; then
+            echo "#$pr_number has no approval of $head_sha by someone with write access; nothing to do."
+            exit 0
+          fi
+
+          echo "#$pr_number is ready at $head_sha, approved by $approved_by."
+          {
+            echo "ready=true"
+            echo "pr-number=$pr_number"
+            echo "head-sha=$head_sha"
+          } >>"$GITHUB_OUTPUT"
+
+  fast-forward:
+    needs: check
+    if: ${{ needs.check.outputs.ready == 'true' }}
+    # The App's ID and private key are secrets of this environment alone, not
+    # of the repository, and its deployment branch policy only allows `main`,
+    # so no workflow on another branch can mint a token that moves `main`.
+    # `workflow_run` and `check_suite` runs run from the default branch.
+    environment: fast-forward-release
+    # Runs for the same commit queue; a newer pending run that replaces an
+    # older one moves `main` to the same commit, and runs for other commits
+    # can't cancel it. A repeated update to the same commit is harmless.
+    concurrency:
+      group: fast-forward-release-${{ needs.check.outputs.head-sha }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      # The App needs `workflows` to move `main` onto commits that change
+      # `.github/workflows/`, which releases do.
+      - name: Create App Token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: Fast-Forward Main
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.check.outputs.pr-number }}
+          HEAD_SHA: ${{ needs.check.outputs.head-sha }}
+        run: |
+          set -euo pipefail
+
           # `force=false` makes GitHub refuse any update that isn't a
-          # fast-forward, such as when main has diverged from the release.
-          echo "Fast-forwarding $BASE_BRANCH to $head_sha (#$pr_number)."
+          # fast-forward.
+          echo "Fast-forwarding $BASE_BRANCH to $HEAD_SHA (#$PR_NUMBER)."
           if ! gh api --method PATCH "repos/$REPO/git/refs/heads/$BASE_BRANCH" \
-            -f sha="$head_sha" -F force=false; then
-            echo "::error::GitHub refused to fast-forward $BASE_BRANCH to $head_sha. Has $BASE_BRANCH diverged from $RELEASE_REPO:$RELEASE_BRANCH?"
+            -f sha="$HEAD_SHA" -F force=false; then
+            echo "::error::GitHub refused to fast-forward $BASE_BRANCH to $HEAD_SHA. Either $BASE_BRANCH has diverged from $RELEASE_REPO:$RELEASE_BRANCH, or the App can't update it: it must be a bypass actor of rulesets that block updates of $BASE_BRANCH, and have the contents and workflows permissions."
             exit 1
           fi
-          echo "$BASE_BRANCH is now at $head_sha."
+          echo "$BASE_BRANCH is now at $HEAD_SHA."
