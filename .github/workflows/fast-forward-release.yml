@@ -1,0 +1,248 @@
+# Fast-forwards `main` of the production repository to
+# `safe-research-dev/safenet-arbitration-bot:main` once the cross-fork release
+# pull request from that branch meets every requirement of the branch
+# protection rules and rulesets of `main` (approvals, code owner reviews, and
+# status checks), which GitHub reports as a `mergeable_state` of `clean`, and
+# someone with write access has approved the pull request's head commit itself.
+#
+# The update is a strict fast-forward: GitHub refuses it if `main` has commits
+# that the release doesn't have, such as an un-synced hotfix, so the release
+# pull request must be brought up to date first.
+#
+# Neither job checks out the pull request's code: they only read the pull
+# request with the GitHub API and move the ref.
+#
+# Runs that a pull request from a fork triggers, such as its CI and its
+# reviews, get no secrets and a read-only token, even after a maintainer
+# approves them. So this workflow doesn't run on them, but on their completion
+# with `workflow_run`, which runs here, from the default branch, with secrets:
+# - `ci` finishing, for when the checks are the last requirement to pass;
+# - `release-review` finishing, which relays reviews, for when an approval is.
+# Checks of other apps can finish last too, but `check_suite` can't catch
+# them: GitHub doesn't trigger workflows for check suites of commits that
+# GitHub Actions has run on, which every release commit has. So a schedule
+# retries every 15 minutes, and a manual dispatch retries at once. It never
+# trusts the triggering run: it finds the pull request by its head commit, or
+# for a schedule, as the open release pull request, and checks it with the API.
+name: fast-forward-release
+
+on:
+  workflow_run:
+    workflows: [ci, release-review]
+    types: [completed]
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Number of the release pull request to fast-forward main to
+        required: true
+        type: number
+
+permissions: {}
+
+env:
+  RELEASE_REPO: safe-research-dev/safenet-arbitration-bot
+  RELEASE_OWNER: safe-research-dev
+  RELEASE_BRANCH: main
+  BASE_BRANCH: main
+
+jobs:
+  # Decides, with the workflow's read-only token, whether the release pull
+  # request is ready. Only a ready pull request reaches the job that has the
+  # App's key.
+  check:
+    # Only run in the production repository, and for a workflow run, only on
+    # one for the release branch. Schedules and dispatches don't say which
+    # repository the pull request is from, so the script checks that.
+    if: >-
+      github.repository == 'safe-research/safenet-arbitration-bot'
+      && (github.event_name != 'workflow_run'
+        || (github.event.workflow_run.head_repository.full_name == 'safe-research-dev/safenet-arbitration-bot'
+          && github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+      pr-number: ${{ steps.check.outputs.pr-number }}
+      head-sha: ${{ steps.check.outputs.head-sha }}
+    steps:
+      - name: Check Release Pull Request
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA_HINT: ${{ github.event.workflow_run.head_sha }}
+        # The `fast-forward` job runs this script again right before it moves
+        # `main`, in case the pull request changed in between.
+        run: &check-script |
+          set -euo pipefail
+
+          # Resolve the pull request from the dispatch input, or the open
+          # release pull request: for a workflow run, the one whose head is its
+          # commit, since its own `pull_requests` list is empty for pull
+          # requests from forks, and for a schedule, any.
+          pr_number="${INPUT_PR_NUMBER:-}"
+          if [ -z "$pr_number" ]; then
+            pr_number=$(gh api -X GET "repos/$REPO/pulls" \
+              -f state=open \
+              -f base="$BASE_BRANCH" \
+              -f head="$RELEASE_OWNER:$RELEASE_BRANCH" \
+              -F per_page=100 \
+              | jq -r \
+                --arg sha "${HEAD_SHA_HINT:-}" \
+                --arg repo "$RELEASE_REPO" \
+                --arg ref "$RELEASE_BRANCH" \
+                'map(select(($sha == "" or .head.sha == $sha)
+                    and .head.repo.full_name == $repo
+                    and .head.ref == $ref))
+                  | first | .number // empty')
+          fi
+          if [ -z "$pr_number" ]; then
+            echo "No release pull request matches this event; nothing to do."
+            exit 0
+          fi
+          if ! [[ "$pr_number" =~ ^[0-9]+$ ]]; then
+            echo "::warning::Invalid pull request number: $pr_number"
+            exit 0
+          fi
+          echo "Release pull request: #$pr_number"
+
+          # GitHub computes `mergeable_state` in the background and reports
+          # `unknown` until it has.
+          for attempt in 1 2 3 4 5; do
+            pr=$(gh api "repos/$REPO/pulls/$pr_number")
+            state=$(jq -r '.mergeable_state' <<<"$pr")
+            [ "$state" != "unknown" ] && break
+            echo "mergeable_state is unknown (attempt $attempt of 5)."
+            [ "$attempt" -lt 5 ] && sleep 3
+          done
+
+          head_repo=$(jq -r '.head.repo.full_name // ""' <<<"$pr")
+          head_ref=$(jq -r '.head.ref' <<<"$pr")
+          head_sha=$(jq -r '.head.sha' <<<"$pr")
+          base_ref=$(jq -r '.base.ref' <<<"$pr")
+          pr_state=$(jq -r '.state' <<<"$pr")
+
+          if [ "$pr_state" != "open" ]; then
+            echo "#$pr_number is $pr_state; nothing to do."
+            exit 0
+          fi
+          if [ "$head_repo" != "$RELEASE_REPO" ] || [ "$head_ref" != "$RELEASE_BRANCH" ]; then
+            echo "#$pr_number is from $head_repo:$head_ref, not $RELEASE_REPO:$RELEASE_BRANCH; nothing to do."
+            exit 0
+          fi
+          if [ "$base_ref" != "$BASE_BRANCH" ]; then
+            echo "#$pr_number targets $base_ref, not $BASE_BRANCH; nothing to do."
+            exit 0
+          fi
+          if [ "$state" != "clean" ]; then
+            echo "#$pr_number isn't ready: mergeable_state is $state. Waiting for approvals or checks."
+            exit 0
+          fi
+
+          # `clean` depends on how `main`'s rules are set up, such as whether
+          # they dismiss stale approvals, so also require that no reviewer's
+          # latest decision requests changes, and that someone with write
+          # access approved the head commit itself.
+          reviews='[]'
+          for page in 1 2 3 4 5 6 7 8 9 10; do
+            batch=$(gh api "repos/$REPO/pulls/$pr_number/reviews?per_page=100&page=$page")
+            reviews=$(jq -s 'add' <<<"$reviews $batch")
+            [ "$(jq length <<<"$batch")" -lt 100 ] && break
+          done
+          latest=$(jq '[.[] | select(.state == "APPROVED"
+                or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
+              | group_by(.user.login) | map(max_by(.submitted_at))' <<<"$reviews")
+          if [ "$(jq '[.[] | select(.state == "CHANGES_REQUESTED")] | length' <<<"$latest")" -gt 0 ]; then
+            echo "#$pr_number has changes requested; nothing to do."
+            exit 0
+          fi
+          approved_by=""
+          for login in $(jq -r --arg sha "$head_sha" \
+            '.[] | select(.state == "APPROVED" and .commit_id == $sha) | .user.login' <<<"$latest"); do
+            permission=$(gh api "repos/$REPO/collaborators/$login/permission" --jq '.permission')
+            case "$permission" in
+              admin | maintain | write)
+                approved_by="$login"
+                break
+                ;;
+            esac
+          done
+          if [ -z "$approved_by" ]; then
+            echo "#$pr_number has no approval of $head_sha by someone with write access; nothing to do."
+            exit 0
+          fi
+
+          echo "#$pr_number is ready at $head_sha, approved by $approved_by."
+          {
+            echo "ready=true"
+            echo "pr-number=$pr_number"
+            echo "head-sha=$head_sha"
+          } >>"$GITHUB_OUTPUT"
+
+  fast-forward:
+    needs: check
+    if: ${{ needs.check.outputs.ready == 'true' }}
+    # The App's ID and private key are secrets of this environment alone, not
+    # of the repository, and its deployment branch policy only allows `main`,
+    # so no workflow on another branch can mint a token that moves `main`.
+    # `workflow_run` and scheduled runs run from the default branch.
+    environment: fast-forward-release
+    # Runs for the same commit queue; a newer pending run that replaces an
+    # older one moves `main` to the same commit, and runs for other commits
+    # can't cancel it. A repeated update to the same commit is harmless.
+    concurrency:
+      group: fast-forward-release-${{ needs.check.outputs.head-sha }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      # This job can start well after `check`, such as when it waits for a
+      # runner, so check the pull request again, and only go on if it is still
+      # ready at the same commit.
+      - name: Check Release Pull Request Again
+        id: recheck
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          INPUT_PR_NUMBER: ${{ needs.check.outputs.pr-number }}
+          HEAD_SHA_HINT: ""
+        run: *check-script
+
+      # The App needs `workflows` to move `main` onto commits that change
+      # `.github/workflows/`, which releases do.
+      - name: Create App Token
+        id: app-token
+        if: >-
+          steps.recheck.outputs.ready == 'true'
+          && steps.recheck.outputs.head-sha == needs.check.outputs.head-sha
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: Fast-Forward Main
+        if: ${{ steps.app-token.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.check.outputs.pr-number }}
+          HEAD_SHA: ${{ needs.check.outputs.head-sha }}
+        run: |
+          set -euo pipefail
+
+          # `force=false` makes GitHub refuse any update that isn't a
+          # fast-forward.
+          echo "Fast-forwarding $BASE_BRANCH to $HEAD_SHA (#$PR_NUMBER)."
+          if ! gh api --method PATCH "repos/$REPO/git/refs/heads/$BASE_BRANCH" \
+            -f sha="$HEAD_SHA" -F force=false; then
+            echo "::error::GitHub refused to fast-forward $BASE_BRANCH to $HEAD_SHA. Either $BASE_BRANCH has diverged from $RELEASE_REPO:$RELEASE_BRANCH, or the App can't update it: it must be a bypass actor of rulesets that block updates of $BASE_BRANCH, and have the contents and workflows permissions."
+            exit 1
+          fi
+          echo "$BASE_BRANCH is now at $HEAD_SHA."

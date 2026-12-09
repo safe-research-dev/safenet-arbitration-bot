@@ -1,0 +1,25 @@
+# Relays reviews of the release pull request to `fast-forward-release`.
+#
+# A review of a pull request from a fork runs without secrets and with a
+# read-only token, even after a maintainer approves the run, so it can't move
+# `main` itself. This workflow does nothing but finish: `fast-forward-release`
+# runs on its completion with `workflow_run`, which runs in the production
+# repository with its secrets, and checks the pull request with the API itself.
+name: release-review
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  relay:
+    if: >-
+      github.repository == 'safe-research/safenet-arbitration-bot'
+      && github.event.pull_request.head.repo.full_name == 'safe-research-dev/safenet-arbitration-bot'
+      && github.event.pull_request.head.ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Relay Review
+        run: echo "Review submitted; fast-forward-release checks the pull request next."
