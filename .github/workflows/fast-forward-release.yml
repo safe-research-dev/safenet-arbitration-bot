@@ -9,8 +9,26 @@
 # that the release doesn't have, such as an un-synced hotfix, so the release
 # pull request must be brought up to date first.
 #
-# Neither job checks out the pull request's code: they only read the pull
-# request with the GitHub API and move the ref.
+# It pushes with a deploy key, not as a GitHub App: a fast-forward adds no
+# commit, so nothing needs to be signed, and the workflow never creates one.
+# A deploy key is narrower than an App's key: it only reaches this
+# repository, only through Git, and gets no commits signed by GitHub. Keeping
+# it secret is what protects `main`, though: the signed-commits rule accepts
+# a signature verified for any GitHub account, so whoever holds the key can
+# push commits that they sign themselves, past the rules it bypasses. It reads
+# the pull request with the workflow's own token. Neither job checks out the pull request's code or runs it: they read
+# it with the GitHub API, and the fast-forward only fetches its commits into
+# a bare repository to push them.
+#
+# This relies on settings of the production organization and repository that
+# this file can't enforce:
+# - organization rulesets that require signed commits on every branch, and
+#   allow only specific accounts to create branches and tags;
+# - a ruleset on `main` that blocks direct updates, with the deploy key as its
+#   only bypass actor, and that dismisses stale approvals;
+# - the `fast-forward-release` environment, whose deployment branch policy
+#   allows only `main`, with the deploy key's private key as its `DEPLOY_KEY`
+#   secret, and the deploy key added to the repository with write access.
 #
 # Runs that a pull request from a fork triggers, such as its CI and its
 # reviews, get no secrets and a read-only token, even after a maintainer
@@ -50,7 +68,7 @@ env:
 jobs:
   # Decides, with the workflow's read-only token, whether the release pull
   # request is ready. Only a ready pull request reaches the job that has the
-  # App's key.
+  # deploy key.
   check:
     # Only run in the production repository, and for a workflow run, only on
     # one for the release branch. Schedules and dispatches don't say which
@@ -186,10 +204,10 @@ jobs:
   fast-forward:
     needs: check
     if: ${{ needs.check.outputs.ready == 'true' }}
-    # The App's ID and private key are secrets of this environment alone, not
-    # of the repository, and its deployment branch policy only allows `main`,
-    # so no workflow on another branch can mint a token that moves `main`.
-    # `workflow_run` and scheduled runs run from the default branch.
+    # The deploy key is a secret of this environment alone, not of the
+    # repository, and its deployment branch policy only allows `main`, so no
+    # workflow on another branch can use it to move `main`. `workflow_run`
+    # and scheduled runs run from the default branch.
     environment: fast-forward-release
     # Runs for the same commit queue; a newer pending run that replaces an
     # older one moves `main` to the same commit, and runs for other commits
@@ -213,36 +231,51 @@ jobs:
           HEAD_SHA_HINT: ""
         run: *check-script
 
-      # The App needs `workflows` to move `main` onto commits that change
-      # `.github/workflows/`, which releases do.
-      - name: Create App Token
-        id: app-token
+      - name: Fast-Forward Main
         if: >-
           steps.recheck.outputs.ready == 'true'
           && steps.recheck.outputs.head-sha == needs.check.outputs.head-sha
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-workflows: write
-
-      - name: Fast-Forward Main
-        if: ${{ steps.app-token.outcome == 'success' }}
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ needs.check.outputs.pr-number }}
           HEAD_SHA: ${{ needs.check.outputs.head-sha }}
         run: |
           set -euo pipefail
 
-          # `force=false` makes GitHub refuse any update that isn't a
-          # fast-forward.
+          # Use the deploy key, and trust only the SSH host keys that GitHub
+          # publishes over HTTPS.
+          key="$RUNNER_TEMP/deploy_key"
+          hosts="$RUNNER_TEMP/known_hosts"
+          trap 'rm -f "$key"' EXIT
+          install -m 600 /dev/null "$key"
+          printf '%s\n' "$DEPLOY_KEY" >"$key"
+          gh api meta --jq '.ssh_keys[] | "github.com " + .' >"$hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$hosts"
+
+          # Fetch `main` and the pull request's head into a bare repository,
+          # which has no working tree, so no code of the pull request runs.
+          git init -q --bare "$RUNNER_TEMP/repo"
+          cd "$RUNNER_TEMP/repo"
+          git remote add origin "git@github.com:$REPO.git"
+          git fetch -q --no-tags origin \
+            "+refs/heads/$BASE_BRANCH:refs/remotes/origin/$BASE_BRANCH" \
+            "+refs/pull/$PR_NUMBER/head:refs/release"
+          if [ "$(git rev-parse refs/release)" != "$HEAD_SHA" ]; then
+            echo "#$PR_NUMBER moved past $HEAD_SHA; a later run checks it again."
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor "refs/remotes/origin/$BASE_BRANCH" "$HEAD_SHA"; then
+            echo "::error::$BASE_BRANCH has diverged from $RELEASE_REPO:$RELEASE_BRANCH: it has commits that $HEAD_SHA (#$PR_NUMBER) doesn't. Bring the release up to date first."
+            exit 1
+          fi
+
+          # A push without `+` or `--force` is refused unless it is a
+          # fast-forward of `main` as it is when the push lands.
           echo "Fast-forwarding $BASE_BRANCH to $HEAD_SHA (#$PR_NUMBER)."
-          if ! gh api --method PATCH "repos/$REPO/git/refs/heads/$BASE_BRANCH" \
-            -f sha="$HEAD_SHA" -F force=false; then
-            echo "::error::GitHub refused to fast-forward $BASE_BRANCH to $HEAD_SHA. Either $BASE_BRANCH has diverged from $RELEASE_REPO:$RELEASE_BRANCH, or the App can't update it: it must be a bypass actor of rulesets that block updates of $BASE_BRANCH, and have the contents and workflows permissions."
+          if ! git push origin "$HEAD_SHA:refs/heads/$BASE_BRANCH"; then
+            echo "::error::GitHub refused to fast-forward $BASE_BRANCH to $HEAD_SHA. Either $BASE_BRANCH moved in the meantime, or the deploy key can't push to it: it needs write access, and must be a bypass actor of rulesets that block updates of $BASE_BRANCH."
             exit 1
           fi
           echo "$BASE_BRANCH is now at $HEAD_SHA."
