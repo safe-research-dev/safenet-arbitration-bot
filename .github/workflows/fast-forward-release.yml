@@ -10,10 +10,13 @@
 # pull request must be brought up to date first.
 #
 # It pushes with a deploy key, not as a GitHub App: a fast-forward adds no
-# commit, so nothing needs to be signed, and a deploy key can't sign commits,
-# so with signed commits required, it can only move `main` onto commits that
-# were already signed. It reads the pull request with the workflow's own
-# token. Neither job checks out the pull request's code or runs it: they read
+# commit, so nothing needs to be signed, and the workflow never creates one.
+# A deploy key is narrower than an App's key: it only reaches this
+# repository, only through Git, and gets no commits signed by GitHub. Keeping
+# it secret is what protects `main`, though: the signed-commits rule accepts
+# a signature verified for any GitHub account, so whoever holds the key can
+# push commits that they sign themselves, past the rules it bypasses. It reads
+# the pull request with the workflow's own token. Neither job checks out the pull request's code or runs it: they read
 # it with the GitHub API, and the fast-forward only fetches its commits into
 # a bare repository to push them.
 #
