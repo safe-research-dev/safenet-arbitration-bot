@@ -70,13 +70,25 @@ jobs:
   # request is ready. Only a ready pull request reaches the job that has the
   # deploy key.
   check:
-    # Only run in the production repository. A workflow run isn't filtered by
-    # its head repository or branch here: a skipped job logs nothing, and
-    # those fields didn't match for a run of `release-review` on the release
-    # pull request. The script matches the pull request by the run's head
-    # commit instead, and checks its repository and branch, so a run for
-    # another commit finds none and does nothing.
-    if: github.repository == 'safe-research/safenet-arbitration-bot'
+    # Only run in the production repository, and for a workflow run, only on
+    # one for the release pull request, told apart by the event that ran it:
+    # - `ci`, on `pull_request`: by the run's head repository and branch;
+    # - `release-review`, on `pull_request_review`: by its success, since its
+    #   `relay` job only runs for the release pull request, which it reads
+    #   from the review's payload. The run's head repository and branch didn't
+    #   match for a review of the release pull request.
+    # These only save runs: the script finds the pull request by the run's
+    # head commit, and checks its repository and branch itself. Schedules and
+    # dispatches don't say which pull request they are for, so the script
+    # finds and checks it.
+    if: >-
+      github.repository == 'safe-research/safenet-arbitration-bot'
+      && (github.event_name != 'workflow_run'
+        || (github.event.workflow_run.name == 'ci'
+          && github.event.workflow_run.head_repository.full_name == 'safe-research-dev/safenet-arbitration-bot'
+          && github.event.workflow_run.head_branch == 'main')
+        || (github.event.workflow_run.name == 'release-review'
+          && github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
