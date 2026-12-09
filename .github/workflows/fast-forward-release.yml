@@ -2,14 +2,14 @@
 # `safe-research-dev/safenet-arbitration-bot:main` once the cross-fork release
 # pull request from that branch meets every requirement of the rulesets and
 # branch protection of `main`, and someone with write access has approved the
-# pull request's head commit itself. GitHub can't report that as a
-# `mergeable_state` of `clean`, since nobody can merge the pull request: the
-# ruleset that keeps everyone but the deploy key from updating `main`, and
-# rebase merging with signed commits required, block it. So the workflow
-# checks the requirements itself: no conflicts, every check of the head commit
-# passed, including the required ones, GitHub's review decision, which covers
-# the required approvals and code owner reviews, and resolved conversations if
-# the rules require them. It stops at a rule of a type it doesn't check, such
+# pull request's head commit itself. It can't rely on a `mergeable_state` of
+# `clean` for that: GitHub reported `blocked` to the workflow's token for a
+# release pull request that it reported as `clean` to an anonymous request,
+# probably because the rules keep the token from updating `main`. So the
+# workflow checks the requirements itself: no conflicts, every check of the
+# head commit passed, including the required ones, GitHub's review decision,
+# which covers the required approvals and code owner reviews, and resolved
+# conversations if the rules require them. It stops at a rule of a type it doesn't check, such
 # as a merge queue, rather than ignore it.
 #
 # The update is a strict fast-forward: GitHub refuses it if `main` has commits
@@ -190,12 +190,10 @@ jobs:
             exit 0
           fi
 
-          # `mergeable_state` is never `clean` here: the ruleset that lets no
-          # one but the deploy key update `main`, and rebase merging with
-          # signed commits required, keep the pull request from being merged,
-          # so GitHub reports `blocked` even once every other requirement is
-          # met. So the script accepts `blocked`, and checks the requirements
-          # of `main`'s rules itself below. Every other state, such as
+          # GitHub can report `blocked` to the workflow's token even once
+          # every requirement is met, probably because the rules keep the
+          # token from updating `main`. So the script accepts `blocked`, and
+          # checks the requirements of `main`'s rules itself below. Every other state, such as
           # `dirty`, `behind`, `unstable`, or `draft`, means it isn't ready.
           case "$state" in
             clean | blocked | has_hooks) ;;
