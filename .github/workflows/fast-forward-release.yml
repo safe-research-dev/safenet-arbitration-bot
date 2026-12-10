@@ -1,7 +1,7 @@
 # Fast-forwards `main` of the production repository to
 # `safe-research-dev/safenet-arbitration-bot:main` once the cross-fork release
-# pull request from that branch meets every requirement of the rulesets and
-# branch protection of `main`, and someone with write access has approved the
+# pull request from that branch meets every requirement of the rulesets of
+# `main`, and someone with write access has approved the
 # pull request's head commit itself. It doesn't rely on GitHub's
 # `mergeable_state` for that, whose values aren't documented, and which was
 # `blocked` for the workflow's token but `clean` for an anonymous request on
@@ -33,6 +33,9 @@
 #   allow only specific accounts to create branches and tags;
 # - a ruleset on `main` that blocks direct updates, with the deploy key as its
 #   only bypass actor, and that dismisses stale approvals;
+# - rulesets only, and no classic branch protection, on `main`: the workflow's
+#   token can't read classic branch protection, so the workflow doesn't check
+#   its requirements;
 # - the `fast-forward-release` environment, whose deployment branch policy
 #   allows only `main`, with the deploy key's private key as its `DEPLOY_KEY`
 #   secret, and the deploy key added to the repository with write access.
@@ -99,7 +102,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       checks: read
-      contents: read
       pull-requests: read
       statuses: read
     outputs:
@@ -223,18 +225,11 @@ jobs:
             exit 0
           fi
 
-          # The required status checks of the rulesets and of classic branch
-          # protection, each with the ID of the app that must report it, or
-          # null for any.
-          protection=$(gh api "repos/$REPO/branches/$BASE_BRANCH" --jq '.protection // {}')
-          required=$(jq -n --argjson rules "$rules" --argjson protection "$protection" \
-            '[($rules[] | select(.type == "required_status_checks")
-                | .parameters.required_status_checks[]
-                | {context, app: (.integration_id // null)}),
-              ($protection.required_status_checks.checks // [] | .[]
-                | {context, app: (.app_id // null)}),
-              ($protection.required_status_checks.contexts // [] | .[]
-                | {context: ., app: null})] | unique')
+          # The required status checks of the rulesets, each with the ID of
+          # the app that must report it, or null for any.
+          required=$(jq '[.[] | select(.type == "required_status_checks")
+              | .parameters.required_status_checks[]
+              | {context, app: (.integration_id // null)}] | unique' <<<"$rules")
 
           # Every check run and commit status of the head commit must have
           # passed, required or not, and every required check must be one of
@@ -358,7 +353,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       checks: read
-      contents: read
       pull-requests: read
       statuses: read
     steps:
