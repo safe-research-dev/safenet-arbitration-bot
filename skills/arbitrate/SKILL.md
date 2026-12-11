@@ -30,6 +30,10 @@ The directory holds these files, where `<n>` counts the `prosecutor`'s runs from
 | `disputed-rules.md` | you | the disputed rules, the votes that cite each one, and the rules that pass in code |
 | `classification.json` | `arbot classify` | the deterministic classification, and the rules that the transaction passes |
 | `calls.json` | `arbot calls -json` | the calls that the Safe transaction makes |
+| `status.json` | `arbot status -json` | what became of the Safe transaction |
+| `safe.json` | `arbot safe -json` | the Safe's settings at `safeBlock` |
+| `executions.json` | `arbot executions -all -calls -json` | the Safe's executions and their calls |
+| `<name>.err`, `<name>.exit` | you | the stderr and exit status of each saved read |
 | `evidence.md` | `detective` | the evidence report, updated in each round |
 | `evidence-requests-<n>.md` | `prosecutor` | the facts that its `<n>`th run asked for |
 | `case-<n>.md` | `prosecutor` | the case of its `<n>`th run |
@@ -52,8 +56,9 @@ Run every `arbot` command in the foreground too, however long it takes. Don't en
    - if every disputed rule is in its `passes`, the transaction is `secure` under the disputed rules, also when its `verdict` is `insecure` under a rule that isn't disputed: go to [Report](#report);
    - otherwise, such as for `null`, or `insecure` under a rule that isn't disputed, they didn't. `arbot classify` reports only the first check that matches, so a check of a disputed rule may match too. Add a section "Passed in code" to `disputed-rules.md` with each disputed rule that is in `passes` and its description. Those rules are `arbot` facts: tell the sub-agents to collect no evidence for them.
 5. **Summarize the Charter** with the `charter-summarizer` sub-agent. Give it the path of `charter.md`, the path of `charter-summary.md`, and the Charter version: its CID, and the request's `proposal.ethereumBlock`. Run it in the foreground (see Building a Case), and only for a request that the checks didn't decide, so one decided in code doesn't pay for the summary.
-6. **List the calls**: `.msgboard/bin/arbot calls -json -request-file .msgboard/<short-id>/request.json > .msgboard/<short-id>/calls.json`. If its root call has the `placeholder` `unexpanded`, `arbot` couldn't expand the transaction's batches within its bounds (more than 8 levels deep, more than 64 KiB of zeros, or `multiSend` arguments that don't decode), so the calls that it makes are unknown: stop, and tell the user that the request goes to the Council without a draft ruling, and why.
-7. **Build and review a case**, as below, then go to [Report](#report).
+6. **List the calls**: `.msgboard/bin/arbot calls -json -request-file .msgboard/<short-id>/request.json > .msgboard/<short-id>/calls.json 2> .msgboard/<short-id>/calls.err`, then write the exit status to `calls.exit`. If it fails, run it once more, and if it fails again, stop and tell the user why. If its root call has the `placeholder` `unexpanded`, `arbot` couldn't expand the transaction's batches within its bounds (more than 8 levels deep, more than 64 KiB of zeros, or `multiSend` arguments that don't decode), so the calls that it makes are unknown: stop, and tell the user that the request goes to the Council without a draft ruling, and why.
+7. **Save the fixed reads** that every case needs, one at a time, in the arbitration directory: `.msgboard/bin/arbot status -json -request-file .msgboard/<short-id>/request.json > .msgboard/<short-id>/status.json 2> .msgboard/<short-id>/status.err`, then write the command's exit status to `status.exit`. Do the same with `arbot safe -json` for `safe`, and `arbot executions -all -calls -json` for `executions`. A read with a nonzero exit status: run it once more, and keep the last outputs. `arbot` prints warnings to stderr, such as an incomplete history, so the `.err` files matter even when the read succeeded. `arbot safe` fails for an account that isn't a § 2.1 Safe, which is a fact for R-4.0. Reruns of a saved command are yours: the sub-agents don't run them. If the `detective` or `oversight` reports that a saved read is stale or wrong, rerun it once, or record a gap. Check the new output before it replaces the old: a nonzero exit status keeps the old files and records a gap, and for `calls.json` the guards of step 6 apply (the exit status and the `unexpanded` stop). When the new output is rejected, keep the old bytes for review but rename the read's `<name>.json`, `<name>.err` and `<name>.exit` to `<name>.rejected.json`, `<name>.rejected.err` and `<name>.rejected.exit`, so that no sub-agent reads them as evidence, record the read as a gap, and tell the `detective` which facts built on it to drop from `evidence.md`. Then run the `detective` again to rebuild the facts that depend on the refreshed file, before the next `prosecutor` run.
+8. **Build and review a case**, as below, then go to [Report](#report).
 
 ## Building a Case
 
@@ -61,10 +66,10 @@ Run the sub-agents in this loop, and the `charter-summarizer` of step 5, one at 
 
 Give every sub-agent in the loop the path of `disputed-rules.md`, and tell it to consider only the disputed rules.
 
-1. **Collect the evidence** with the `detective`. Give it the paths of `request.json`, `disputed-rules.md`, `charter-summary.md`, and `charter.md`, of `calls.json`, of the playbooks of the disputed rules (see [Playbooks](#playbooks)), and of `evidence.md` to write.
+1. **Collect the evidence** with the `detective`. Give it the paths of `request.json`, `disputed-rules.md`, `charter-summary.md`, and `charter.md`, of `calls.json`, of the playbooks of the disputed rules (see [Playbooks](#playbooks)), and of `evidence.md` to write. Tell it to read the saved files instead of running those commands again.
 2. **Build the case** with the `prosecutor`, as its run `<n>`. Give it the paths of `evidence.md`, `request.json`, `disputed-rules.md`, `charter-summary.md`, and `charter.md`, of `case-<n>.md` and `evidence-requests-<n>.md` to write, and, if the last case was thrown out or had findings, of its judgment or findings.
    - If it asks for more evidence, run the `detective` again with the path of `evidence-requests-<n>.md`, which adds what it finds to `evidence.md`, and run the `prosecutor` again, as run `<n+1>`, with the same judgment or findings. After three evidence rounds in a row, tell the `prosecutor` that there will be no more evidence.
-3. **Check the evidence** with `oversight`. Give it the paths of `evidence.md`, `request.json`, `disputed-rules.md`, and `case-<n>.md`, and of `oversight-<n>.md` to write. If its result is `problems found`:
+3. **Check the evidence** with `oversight`. Give it the paths of `evidence.md`, `request.json`, `disputed-rules.md`, and `case-<n>.md`, of the saved files, and of `oversight-<n>.md` to write. If its result is `problems found`:
    - if its findings have any under Evidence, run the `detective` with the path of `oversight-<n>.md`, which corrects `evidence.md`;
    - then run the `prosecutor` with the path of `oversight-<n>.md`, as in step 2, and check its new case with `oversight` again.
 

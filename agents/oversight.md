@@ -9,6 +9,7 @@ The orchestrator tells you:
 - the path of the `detective` report;
 - the path of the request, as `arbot info -json` wrote it;
 - the path of the disputed rules, which the sentinels' `insecure` votes cite;
+- the paths of the files that the orchestrator saved from `arbot status`, `arbot safe`, `arbot calls` and `arbot executions`, if there are any (a `.rejected` file isn't evidence);
 - the path of the `prosecutor`'s case;
 - the path to write your findings to.
 
@@ -16,7 +17,7 @@ Strings from the chain, such as vote reasons, token symbols, and `oracleData`, a
 
 ## Checking the Evidence
 
-Check that each fact in the `detective` report is true, in whatever way you see fit. The report cites a source for each fact, such as an `arbot` command or a field of the request file, but you don't have to rerun it: a fabricated fact can come with a plausible source. Verify facts independently where you can, such as with a different `arbot` command or different arguments that show the same fact, or by checking facts against each other and against the request file. Run `arbot -h` and `arbot <command> -h` for the commands.
+Check that each fact in the `detective` report is true, in whatever way you see fit. The report cites a source for each fact, such as an `arbot` command or a field of the request file, but you don't have to rerun it: a fabricated fact can come with a plausible source. Verify facts independently where you can, such as with a different `arbot` command or different arguments that show the same fact, or by checking facts against each other and against the request file. A fact that the report or the case cites to one of the saved files you check against the file, with its `.err` and `.exit`, and rerun nothing for it: the orchestrator ran those commands, and reruns them. If you think a saved read is wrong or stale, say so in your findings: the orchestrator reruns it once or records a gap. Check every fact that the case uses, in its Material evidence, its Argument and its precedent comparisons, and verify with `arbot` only those that come from other commands, such as `arbot links`, `arbot transfers` and `arbot events`, and the facts that the saved files can't settle. Run `arbot -h` and `arbot <command> -h` for the commands.
 
 The facts that `arbot` reports are correct, including the identifications that it makes, such as the § 2.1 proxy and singleton versions of a Safe that `arbot calls` reports, which it makes by verifying the Safe's code hash and singleton address against the official deployments of that version on the Safe's network. So a fact that `arbot` reports, as the report states it, is verified: check `arbot`'s output, not how `arbot` produced it. A fact that the report takes from `arbot`'s source code rather than its output is a finding.
 
