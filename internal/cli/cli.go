@@ -37,6 +37,7 @@ var commands = map[string]struct {
 	"executions":      {executionsCommand, "list the Safe transactions that the Safe of a Safenet request executed"},
 	"contract-source": {contractSourceCommand, "print the source code of a contract on the Safe's chain of a Safenet request"},
 	"classify":        {classify, "classify a Safenet request with deterministic Charter checks"},
+	"links":           {linksCommand, "list the transfers and executions that link the Safe of a Safenet request to an address"},
 	"index":           {indexCommand, "index the arbitrator's rulings into the rulings corpus"},
 	"info":            {info, "show a Safenet request, its proposal, votes, and arbitration"},
 	"pending":         {pending, "list the disputed Safenet requests awaiting arbitration"},

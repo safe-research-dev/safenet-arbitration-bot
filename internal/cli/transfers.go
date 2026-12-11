@@ -150,19 +150,11 @@ func transfers(ctx context.Context, e *env, args []string) error {
 			if err != nil {
 				return err
 			}
-			for _, t := range received {
-				report.Transfers = append(report.Transfers, transfer{
-					Type: "native", Block: t.Block, TxHash: t.TxHash, LogIndex: t.LogIndex, From: t.From, To: t.To, Value: t.Value,
-				})
-			}
+			report.Transfers = append(report.Transfers, nativeTransfers(received)...)
 		} else if tokens, err = erc20.TransfersFrom(ctx, ref.eth, ref.Safe, to, ethrpc.BlockNumber(first), ethrpc.BlockNumber(last)); err != nil {
 			return err
 		}
-		for _, t := range tokens {
-			report.Transfers = append(report.Transfers, transfer{
-				Type: "erc20", Block: t.Block, TxHash: t.TxHash, LogIndex: t.LogIndex, Token: &t.Token, From: t.From, To: t.To, Value: t.Value,
-			})
-		}
+		report.Transfers = append(report.Transfers, tokenTransfers(tokens)...)
 		return nil
 	}
 
@@ -294,6 +286,30 @@ func transfers(ctx context.Context, e *env, args []string) error {
 		}
 	}
 	return w.Flush()
+}
+
+// tokenTransfers returns the ERC-20 transfers in the output of `arbot
+// transfers`. The block times are left zero, for the caller to set.
+func tokenTransfers(tokens []erc20.Transfer) []transfer {
+	var out []transfer
+	for _, t := range tokens {
+		out = append(out, transfer{
+			Type: "erc20", Block: t.Block, TxHash: t.TxHash, LogIndex: t.LogIndex, Token: &t.Token, From: t.From, To: t.To, Value: t.Value,
+		})
+	}
+	return out
+}
+
+// nativeTransfers returns the native transfers in the output of `arbot
+// transfers`. The block times are left zero, for the caller to set.
+func nativeTransfers(received []native.Transfer) []transfer {
+	var out []transfer
+	for _, t := range received {
+		out = append(out, transfer{
+			Type: "native", Block: t.Block, TxHash: t.TxHash, LogIndex: t.LogIndex, From: t.From, To: t.To, Value: t.Value,
+		})
+	}
+	return out
 }
 
 // lists reports whether the report lists transfers of the kind of t, which the
