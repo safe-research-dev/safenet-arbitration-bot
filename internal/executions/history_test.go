@@ -159,12 +159,12 @@ func TestFindAll(t *testing.T) {
 			hash(3): {To: &safe, Input: execCall(viaCalldata)},
 		},
 		logs: []ethrpc.Log{
-			executionLog(executionSuccessEvent, viaService.Hash(), hash(1), false, 100, 0),
+			executionLog(ExecutionSuccessEvent, viaService.Hash(), hash(1), false, 100, 0),
 			eventLog(viaEvent, hash(2), 110, 0),
-			executionLog(executionSuccessEvent, viaEvent.Hash(), hash(2), true, 110, 1),
-			executionLog(executionSuccessEvent, viaCalldata.Hash(), hash(3), true, 120, 0),
-			executionLog(executionSuccessEvent, viaService2.Hash(), hash(4), true, 120, 1),
-			executionLog(executionSuccessEvent, later.Hash(), hash(5), true, last+1, 0),
+			executionLog(ExecutionSuccessEvent, viaEvent.Hash(), hash(2), true, 110, 1),
+			executionLog(ExecutionSuccessEvent, viaCalldata.Hash(), hash(3), true, 120, 0),
+			executionLog(ExecutionSuccessEvent, viaService2.Hash(), hash(4), true, 120, 1),
+			executionLog(ExecutionSuccessEvent, later.Hash(), hash(5), true, last+1, 0),
 		},
 	}
 	f := &Finder{Eth: c.serve(t), Service: historyService(t, []listing{
@@ -215,7 +215,7 @@ func TestFindAllMissing(t *testing.T) {
 		tx := transaction("calldata", int64(n))
 		txs = append(txs, tx)
 		c.txs[hash(byte(n+1))] = ethrpc.Transaction{To: &safe, Input: execCall(tx)}
-		c.logs = append(c.logs, executionLog(executionSuccessEvent, tx.Hash(), hash(byte(n+1)), true, uint64(100+10*n), 0))
+		c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, tx.Hash(), hash(byte(n+1)), true, uint64(100+10*n), 0))
 	}
 	tampered := *txs[4]
 	tampered.Data = []byte("not what was executed")
@@ -287,7 +287,7 @@ func TestFindAllMisreportedBeforeMissing(t *testing.T) {
 		tx := transaction("calldata", int64(n))
 		txs = append(txs, tx)
 		c.txs[hash(byte(n+1))] = ethrpc.Transaction{To: &safe, Input: execCall(tx)}
-		c.logs = append(c.logs, executionLog(executionSuccessEvent, tx.Hash(), hash(byte(n+1)), true, uint64(100+10*n), 0))
+		c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, tx.Hash(), hash(byte(n+1)), true, uint64(100+10*n), 0))
 	}
 	tampered := *txs[1]
 	tampered.Data = []byte("not what was executed")
@@ -327,7 +327,7 @@ func TestFindAllRejected(t *testing.T) {
 	otherSafe.Safe = relayer
 	later := transaction("later", 7)
 
-	foreign := executionLog(executionSuccessEvent, ok0.Hash(), hash(1), true, 120, 0)
+	foreign := executionLog(ExecutionSuccessEvent, ok0.Hash(), hash(1), true, 120, 0)
 	foreign.Address = relayer
 	c := &chain{
 		nonce: big.NewInt(7),
@@ -336,9 +336,9 @@ func TestFindAllRejected(t *testing.T) {
 			// of another contract before them. Safe 1.3.0 has the hash in the data.
 			foreign,
 			executionLog(executionFailureEvent, ok1.Hash(), hash(1), false, 120, 1),
-			executionLog(executionSuccessEvent, ok0.Hash(), hash(1), true, 120, 2),
-			executionLog(executionSuccessEvent, wrongTx.Hash(), hash(15), true, 150, 0),
-			executionLog(executionSuccessEvent, noTx.Hash(), hash(16), true, 160, 0),
+			executionLog(ExecutionSuccessEvent, ok0.Hash(), hash(1), true, 120, 2),
+			executionLog(ExecutionSuccessEvent, wrongTx.Hash(), hash(15), true, 150, 0),
+			executionLog(ExecutionSuccessEvent, noTx.Hash(), hash(16), true, 160, 0),
 		},
 	}
 	f := &Finder{Eth: c.serve(t), Service: historyService(t, []listing{
@@ -399,7 +399,7 @@ func TestFindAllNonceSetBack(t *testing.T) {
 	var listings []listing
 	for i, tx := range txs {
 		block := uint64(100 + 10*i)
-		c.logs = append(c.logs, executionLog(executionSuccessEvent, tx.Hash(), hash(byte(i+1)), true, block, 0))
+		c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, tx.Hash(), hash(byte(i+1)), true, block, 0))
 		if i != 2 {
 			listings = append(listings, listed(tx, hash(byte(i+1)), block))
 		}
@@ -427,8 +427,8 @@ func TestFindAllNonceReusedInOneTransaction(t *testing.T) {
 	outer, nested := transaction("outer", 0), transaction("nested", 0)
 	outer.Operation = safenet.OperationDelegateCall
 	c := &chain{nonce: big.NewInt(1), logs: []ethrpc.Log{
-		executionLog(executionSuccessEvent, nested.Hash(), hash(1), true, 100, 0),
-		executionLog(executionSuccessEvent, outer.Hash(), hash(1), true, 100, 1),
+		executionLog(ExecutionSuccessEvent, nested.Hash(), hash(1), true, 100, 0),
+		executionLog(ExecutionSuccessEvent, outer.Hash(), hash(1), true, 100, 1),
 	}}
 	f := &Finder{Eth: c.serve(t), Service: historyService(t, []listing{listed(nested, hash(1), 100), listed(outer, hash(1), 100)})}
 	var warnings []error
@@ -452,7 +452,7 @@ func TestFindAllIncomplete(t *testing.T) {
 	c := &chain{
 		nonce: big.NewInt(2), deployed: 50,
 		txs:  map[ethrpc.Hash]ethrpc.Transaction{hash(1): {To: &safe, Input: execCall(tx)}},
-		logs: []ethrpc.Log{executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
+		logs: []ethrpc.Log{executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
 	}
 	f := &Finder{Eth: c.serve(t), Service: historyService(t, []listing{})}
 	var warnings []error
@@ -497,8 +497,8 @@ func TestFindAllUnknownSafe(t *testing.T) {
 		nonce: big.NewInt(2), deployed: 50,
 		txs: map[ethrpc.Hash]ethrpc.Transaction{hash(1): {To: &safe, Input: execCall(first)}, hash(2): {To: &safe, Input: execCall(second)}},
 		logs: []ethrpc.Log{
-			executionLog(executionSuccessEvent, first.Hash(), hash(1), true, 100, 0),
-			executionLog(executionSuccessEvent, second.Hash(), hash(2), true, 110, 0),
+			executionLog(ExecutionSuccessEvent, first.Hash(), hash(1), true, 100, 0),
+			executionLog(ExecutionSuccessEvent, second.Hash(), hash(2), true, 110, 0),
 		},
 	}
 	f := &Finder{Eth: c.serve(t), Service: txservice.NewClient(server.URL, ethrpc.Mainnet)}
@@ -526,7 +526,7 @@ func TestFindAllWithoutDeployment(t *testing.T) {
 	tx := transaction("calldata", 1)
 	c := &chain{
 		nonce: big.NewInt(2),
-		logs:  []ethrpc.Log{executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
+		logs:  []ethrpc.Log{executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
 	}
 	f := &Finder{Eth: c.serve(t), Service: historyService(t, []listing{listed(tx, hash(1), 100)})}
 	var warnings []error
@@ -553,8 +553,8 @@ func TestFindAllFromCreation(t *testing.T) {
 		nonce: big.NewInt(2), deployed: 80,
 		txs: map[ethrpc.Hash]ethrpc.Transaction{hash(2): {To: &safe, Input: execCall(first)}},
 		logs: []ethrpc.Log{
-			executionLog(executionSuccessEvent, first.Hash(), hash(2), true, 90, 0),
-			executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0),
+			executionLog(ExecutionSuccessEvent, first.Hash(), hash(2), true, 90, 0),
+			executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0),
 		},
 		// The Safe is created by a contract creation transaction.
 		receipts: map[ethrpc.Hash]ethrpc.Receipt{hash(7): {TransactionHash: hash(7), BlockNumber: 80, Status: 1, ContractAddress: &safe}},
@@ -594,8 +594,8 @@ func TestFindAllNodeFailure(t *testing.T) {
 	c := &chain{
 		nonce: big.NewInt(2),
 		logs: []ethrpc.Log{
-			executionLog(executionSuccessEvent, ok.Hash(), hash(1), true, 100, 0),
-			executionLog(executionSuccessEvent, failing.Hash(), hash(2), true, 110, 0),
+			executionLog(ExecutionSuccessEvent, ok.Hash(), hash(1), true, 100, 0),
+			executionLog(ExecutionSuccessEvent, failing.Hash(), hash(2), true, 110, 0),
 		},
 		failingBlocks: []uint64{110},
 	}
@@ -631,7 +631,7 @@ func TestFindAllNonceUnanswered(t *testing.T) {
 		// The blocks and log indexes of the executions.
 		for n, at := range [][2]uint64{{100, 0}, {110, 0}, {110, 1}, {120, 0}} {
 			c.txs[hash(byte(n+1))] = ethrpc.Transaction{To: &safe, Input: execCall(txs[n])}
-			c.logs = append(c.logs, executionLog(executionSuccessEvent, txs[n].Hash(), hash(byte(n+1)), true, at[0], at[1]))
+			c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, txs[n].Hash(), hash(byte(n+1)), true, at[0], at[1]))
 			x := executed(txs[n], hash(byte(n+1)), at[0], SourceService)
 			x.LogIndex = at[1]
 			want = append(want, x)
@@ -695,9 +695,9 @@ func TestFindNested(t *testing.T) {
 			map[string]any{"type": "CALL", "to": safe, "input": execCall(nested)},
 		}}},
 		logs: []ethrpc.Log{
-			executionLog(executionSuccessEvent, first.Hash(), hash(1), true, 100, 0),
-			executionLog(executionSuccessEvent, nested.Hash(), hash(2), true, 110, 0),
-			executionLog(executionSuccessEvent, outer.Hash(), hash(2), true, 110, 1),
+			executionLog(ExecutionSuccessEvent, first.Hash(), hash(1), true, 100, 0),
+			executionLog(ExecutionSuccessEvent, nested.Hash(), hash(2), true, 110, 0),
+			executionLog(ExecutionSuccessEvent, outer.Hash(), hash(2), true, 110, 1),
 		},
 	}
 	eth := c.serve(t)
@@ -754,7 +754,7 @@ func TestFindAllRepeatedCalldata(t *testing.T) {
 		traces: map[ethrpc.Hash]any{hash(1): map[string]any{"type": "CALL", "to": relayer, "input": "0x01", "calls": calls}},
 	}
 	for n, tx := range []*safenet.SafeTransaction{b, c, a, &again} {
-		node.logs = append(node.logs, executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 110, uint64(n)))
+		node.logs = append(node.logs, executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 110, uint64(n)))
 	}
 	f := &Finder{Eth: node.serve(t), Service: historyService(t, []listing{listed(b, hash(1), 110), listed(c, hash(1), 110)})}
 	h, err := f.FindAll(t.Context(), safe, 200)
@@ -879,12 +879,12 @@ func TestFindAllNonceAfterDelegateCall(t *testing.T) {
 		}
 		var listings []listing
 		for n, block := range []uint64{100, 110, 130} {
-			c.logs = append(c.logs, executionLog(executionSuccessEvent, txs[n].Hash(), hash(byte(n+1)), true, block, 0))
+			c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, txs[n].Hash(), hash(byte(n+1)), true, block, 0))
 			listings = append(listings, listed(txs[n], hash(byte(n+1)), block))
 		}
 		if test.again {
 			again := transaction("again", 1)
-			c.logs = append(c.logs, executionLog(executionSuccessEvent, again.Hash(), hash(9), true, 120, 0))
+			c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, again.Hash(), hash(9), true, 120, 0))
 		}
 		f := &Finder{Eth: c.serve(t), Service: historyService(t, listings)}
 		var warnings []error
@@ -910,7 +910,7 @@ func listedCalls(c *chain, last uint64) []listing {
 	for n, block := range []uint64{100, 110, last} {
 		tx := transaction([]string{"first", "second", "last"}[n], int64(n))
 		tx.Operation = safenet.OperationCall
-		c.logs = append(c.logs, executionLog(executionSuccessEvent, tx.Hash(), hash(byte(n+1)), true, block, 0))
+		c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, tx.Hash(), hash(byte(n+1)), true, block, 0))
 		listings = append(listings, listed(tx, hash(byte(n+1)), block))
 	}
 	return listings
@@ -934,7 +934,7 @@ func TestFindAllNonceAfterModule(t *testing.T) {
 		listings := listedCalls(c, 130)
 		if test.again {
 			again := transaction("again", 1)
-			c.logs = append(c.logs, executionLog(executionSuccessEvent, again.Hash(), hash(9), true, 120, 0))
+			c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, again.Hash(), hash(9), true, 120, 0))
 		}
 		var warnings []error
 		f := &Finder{Eth: c.serve(t), Service: historyService(t, listings), Warn: func(err error) { warnings = append(warnings, err) }}
@@ -1034,7 +1034,7 @@ func TestFindAllLegacyHash(t *testing.T) {
 	for n, block := range []uint64{100, 110} {
 		tx := transaction([]string{"first", "second"}[n], int64(n))
 		tx.Operation = safenet.OperationCall
-		c.logs = append(c.logs, executionLog(executionSuccessEvent, tx.LegacyHash(), hash(byte(n+1)), false, block, 0))
+		c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, tx.LegacyHash(), hash(byte(n+1)), false, block, 0))
 		listings = append(listings, listing{tx, tx.LegacyHash(), hash(byte(n + 1)), block})
 		e := executed(tx, hash(byte(n+1)), block, SourceService)
 		e.SafeTxHash = tx.LegacyHash()
@@ -1110,12 +1110,12 @@ func TestFindAllNonceAfterOlderCall(t *testing.T) {
 		txs[1].Operation = safenet.OperationCall
 		var listings []listing
 		for n, block := range []uint64{100, 130} {
-			c.logs = append(c.logs, executionLog(executionSuccessEvent, hashOf(txs[n]), hash(byte(n+1)), false, block, 0))
+			c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, hashOf(txs[n]), hash(byte(n+1)), false, block, 0))
 			listings = append(listings, listing{txs[n], hashOf(txs[n]), hash(byte(n + 1)), block})
 		}
 		if test.again {
 			again := transaction("again", 0)
-			c.logs = append(c.logs, executionLog(executionSuccessEvent, hashOf(again), hash(9), false, 120, 0))
+			c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, hashOf(again), hash(9), false, 120, 0))
 		}
 		var warnings []error
 		f := &Finder{Eth: c.serve(t), Service: historyService(t, listings), Warn: func(err error) { warnings = append(warnings, err) }}
@@ -1193,7 +1193,7 @@ func TestFindAllSingletonUnanswered(t *testing.T) {
 		c := &chain{nonce: big.NewInt(3), erring: map[string]ethrpc.Error{"eth_getStorageAt": rpcErr}}
 		var listings []listing
 		for n, block := range []uint64{100, 110, 130} {
-			c.logs = append(c.logs, executionLog(executionSuccessEvent, txs[n].Hash(), hash(byte(n+1)), true, block, 0))
+			c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, txs[n].Hash(), hash(byte(n+1)), true, block, 0))
 			listings = append(listings, listed(txs[n], hash(byte(n+1)), block))
 		}
 		var warnings []error
@@ -1226,7 +1226,7 @@ func TestFindAllUnknownDelegateCall(t *testing.T) {
 		hash(2): {To: &safe, Input: execCall(reset)}, hash(3): {To: &safe, Input: execCall(again)},
 	}}
 	for n, tx := range []*safenet.SafeTransaction{first, reset, again, last} {
-		c.logs = append(c.logs, executionLog(executionSuccessEvent, tx.Hash(), hash(byte(n+1)), true, uint64(100+10*n), 0))
+		c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, tx.Hash(), hash(byte(n+1)), true, uint64(100+10*n), 0))
 	}
 	var warnings []error
 	f := &Finder{Eth: c.serve(t), Service: historyService(t, []listing{listed(first, hash(1), 100), listed(last, hash(4), 130)})}
@@ -1251,9 +1251,9 @@ func TestFindAllGapScanFailure(t *testing.T) {
 	c := &chain{
 		nonce: big.NewInt(3),
 		logs: []ethrpc.Log{
-			executionLog(executionSuccessEvent, first.Hash(), hash(1), true, 100, 0),
-			executionLog(executionSuccessEvent, second.Hash(), hash(2), true, 105, 0),
-			executionLog(executionSuccessEvent, third.Hash(), hash(3), true, 110, 0),
+			executionLog(ExecutionSuccessEvent, first.Hash(), hash(1), true, 100, 0),
+			executionLog(ExecutionSuccessEvent, second.Hash(), hash(2), true, 105, 0),
+			executionLog(ExecutionSuccessEvent, third.Hash(), hash(3), true, 110, 0),
 		},
 		failingBlocks: []uint64{105},
 	}
@@ -1283,7 +1283,7 @@ func TestFindAllEventNonce(t *testing.T) {
 		if n == 1 || n == 2 {
 			c.logs = append(c.logs, eventLog(txs[n], hash(byte(n+1)), block, 0))
 		}
-		c.logs = append(c.logs, executionLog(executionSuccessEvent, txs[n].Hash(), hash(byte(n+1)), true, block, 1))
+		c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, txs[n].Hash(), hash(byte(n+1)), true, block, 1))
 	}
 	tampered := *txs[1]
 	tampered.Data = []byte("not what was executed")
@@ -1326,7 +1326,7 @@ func TestFindAllReusedNonce(t *testing.T) {
 		} else {
 			listings = append(listings, listed(tx, hash(byte(i+1)), blocks[i]))
 		}
-		c.logs = append(c.logs, executionLog(executionSuccessEvent, tx.Hash(), hash(byte(i+1)), true, blocks[i], 1))
+		c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, tx.Hash(), hash(byte(i+1)), true, blocks[i], 1))
 	}
 	f := &Finder{Eth: c.serve(t), Service: historyService(t, listings)}
 	got, err := f.FindAll(t.Context(), safe, last)
@@ -1345,7 +1345,7 @@ func TestFindNotASafe(t *testing.T) {
 	// Safe. Find only needs the nonce for some sources, so it warns, and FindAll
 	// fails, since it needs the nonce.
 	tx := transaction("first", 0)
-	c := &chain{empty: true, logs: []ethrpc.Log{executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)}}
+	c := &chain{empty: true, logs: []ethrpc.Log{executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)}}
 	f := &Finder{Eth: c.serve(t), Service: historyService(t, []listing{listed(tx, hash(1), 100)})}
 	var warnings []error
 	f.Warn = func(err error) { warnings = append(warnings, err) }
@@ -1385,9 +1385,9 @@ func TestFindAllUnlistedInListedBlock(t *testing.T) {
 		c.txs[hash(byte(n+1))] = ethrpc.Transaction{To: &safe, Input: execCall(tx)}
 	}
 	c.logs = []ethrpc.Log{
-		executionLog(executionSuccessEvent, txs[0].Hash(), hash(1), true, 100, 0),
-		executionLog(executionSuccessEvent, txs[1].Hash(), hash(2), true, 100, 1),
-		executionLog(executionSuccessEvent, txs[2].Hash(), hash(3), true, 110, 0),
+		executionLog(ExecutionSuccessEvent, txs[0].Hash(), hash(1), true, 100, 0),
+		executionLog(ExecutionSuccessEvent, txs[1].Hash(), hash(2), true, 100, 1),
+		executionLog(ExecutionSuccessEvent, txs[2].Hash(), hash(3), true, 110, 0),
 	}
 	f := &Finder{Eth: c.serve(t), Service: historyService(t, []listing{listed(txs[0], hash(1), 100)})}
 	f.Warn = func(error) {}
@@ -1411,8 +1411,8 @@ func TestFindAllListedWithoutTxHash(t *testing.T) {
 	c := &chain{
 		nonce: big.NewInt(1),
 		logs: []ethrpc.Log{
-			executionLog(executionSuccessEvent, first.Hash(), hash(1), true, 170, 0),
-			executionLog(executionSuccessEvent, later.Hash(), hash(2), true, last+1, 0),
+			executionLog(ExecutionSuccessEvent, first.Hash(), hash(1), true, 170, 0),
+			executionLog(ExecutionSuccessEvent, later.Hash(), hash(2), true, last+1, 0),
 		},
 	}
 	f := &Finder{Eth: c.serve(t), Service: historyService(t, []listing{
@@ -1529,7 +1529,7 @@ func TestFindAllRecoveredBeforeFailedScan(t *testing.T) {
 	c := &chain{nonce: big.NewInt(3), deployed: 50, txs: make(map[ethrpc.Hash]ethrpc.Transaction), failingBlocks: []uint64{120}}
 	for n, block := range []uint64{100, 110, 120} {
 		c.txs[hash(byte(n+1))] = ethrpc.Transaction{To: &safe, Input: execCall(txs[n])}
-		c.logs = append(c.logs, executionLog(executionSuccessEvent, txs[n].Hash(), hash(byte(n+1)), true, block, 0))
+		c.logs = append(c.logs, executionLog(ExecutionSuccessEvent, txs[n].Hash(), hash(byte(n+1)), true, block, 0))
 	}
 	f := &Finder{Eth: c.serve(t), Service: historyService(t, []listing{listed(txs[1], hash(2), 110)})}
 	var warnings []error

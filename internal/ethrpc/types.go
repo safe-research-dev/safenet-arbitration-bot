@@ -223,6 +223,9 @@ type Transaction struct {
 	// To is nil for a transaction that creates a contract.
 	To    *Address `json:"to"`
 	Input Bytes    `json:"input"`
+	// Value is the native currency that the transaction sends, or nil if the node
+	// left it out.
+	Value *BigQuantity `json:"value"`
 }
 
 // Receipt is a transaction receipt, as returned by eth_getTransactionReceipt.

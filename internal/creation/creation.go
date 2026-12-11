@@ -20,6 +20,10 @@ const (
 	// SourceTrace is the callTracer's trace of the block, which has a CREATE or
 	// CREATE2 of the account that no revert undid.
 	SourceTrace = "trace"
+	// SourceDerived is a transaction whose call data has a call that deploys the
+	// account with CREATE2 through a known deployer, since the address commits to
+	// the deployer, the salt and the init code. It needs no trace.
+	SourceDerived = "derived"
 )
 
 // Creation is how an account got its code.
@@ -62,15 +66,15 @@ func Delegate(code []byte) (ethrpc.Address, bool) {
 
 // Find returns how the account, which has code at block to, got it: the block,
 // by bisection, and the transaction, from the receipts of the block's
-// transactions with no recipient, or else from a trace of the block. It fails
-// if a node fails to answer, such as for a rate limit, or doesn't serve the
-// code of old blocks. A trace that a node can't serve, such as one that doesn't
-// have the method, leaves the transaction out with the reason, as arbot
-// simulate -trace does. It fails with ErrCodeChanged if the code at that block
-// isn't the code at block to, such as for an account that lost its code and got
-// it again: the block would be the start of an earlier incarnation. An account
-// that was redeployed with the same code can have the block of either
-// incarnation.
+// transactions with no recipient, or else from a trace of the block, or else
+// from the call data of the block's transactions (see derive). It fails if a
+// node fails to answer, such as for a rate limit, or doesn't serve the code of
+// old blocks. A trace that a node can't serve, such as one that doesn't have
+// the method, leaves the transaction out with the reason, as arbot simulate
+// -trace does. It fails with ErrCodeChanged if the code at that block isn't the
+// code at block to, such as for an account that lost its code and got it again:
+// the block would be the start of an earlier incarnation. An account that was
+// redeployed with the same code can have the block of either incarnation.
 func Find(ctx context.Context, eth *ethrpc.Client, account ethrpc.Address, to ethrpc.BlockNumber) (*Creation, error) {
 	block, err := eth.DeploymentBlock(ctx, account, to)
 	if err != nil {
@@ -149,8 +153,20 @@ func Find(ctx context.Context, eth *ethrpc.Client, account ethrpc.Address, to et
 		c.Reason = fmt.Sprintf("the trace of block %d has %d successful creations of the account, and a contract that is created and deleted in one transaction can be created again in a later one, so none is bound to the code that it has", block, len(creations))
 		return c, nil
 	case reason != "":
-		c.Reason = reason
-		return c, nil
+		// Without a whole trace, the call data of the block's transactions may still
+		// show the creation.
+		d, why, err := derive(ctx, eth, account, ethrpc.BlockNumber(block), txs)
+		if err != nil {
+			return nil, err
+		}
+		if d == nil {
+			c.Reason = reason + ", and " + why
+			return c, nil
+		}
+		if err := needSenders(ethrpc.BlockNumber(block), d.tx.Hash, d.tx.From, d.deployer, d.caller); err != nil {
+			return nil, err
+		}
+		c.set(d.tx.Hash, d.tx.From, d.deployer, &d.caller, "create2", SourceDerived)
 	case len(creations) == 1:
 		create, tx := creations[0], senders[0]
 		var caller *ethrpc.Address

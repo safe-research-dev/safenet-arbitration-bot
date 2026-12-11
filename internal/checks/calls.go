@@ -42,6 +42,12 @@ type SafeAccount struct {
 	SingletonVersion *string `json:"singletonVersion"`
 }
 
+// Identified reports whether § 2.1 identifies the account as a Safe: it has a
+// proxy version and a singleton version.
+func (a SafeAccount) Identified() bool {
+	return a.CodeSize > 0 && a.ProxyVersion != nil && a.SingletonVersion != nil
+}
+
 // Account is an account that a Safe calls.
 type Account struct {
 	Address  ethrpc.Address `json:"address"`

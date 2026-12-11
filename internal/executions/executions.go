@@ -43,7 +43,9 @@ import (
 // in all of them, and in 1.1.1 and 1.2.0, but 1.3.0 and those before it don't
 // index their transaction hash.
 var (
-	executionSuccessEvent = solabi.Event("ExecutionSuccess(bytes32,uint256)")
+	// ExecutionSuccessEvent is the topic of the event that a Safe logs when the
+	// call of a Safe transaction succeeded.
+	ExecutionSuccessEvent = solabi.Event("ExecutionSuccess(bytes32,uint256)")
 	executionFailureEvent = solabi.Event("ExecutionFailure(bytes32,uint256)")
 	multiSigEvent         = solabi.Event("SafeMultiSigTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes,bytes)")
 	execTransaction       = solabi.Selector("execTransaction(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,bytes)")
@@ -193,7 +195,7 @@ func newCollector(f *Finder, safe ethrpc.Address) *collector {
 // including both, and returns the number of execution logs that it read, new or
 // not.
 func (c *collector) scan(ctx context.Context, from, to ethrpc.BlockNumber) (int, error) {
-	topics := []ethrpc.Hash{executionSuccessEvent, executionFailureEvent, multiSigEvent}
+	topics := []ethrpc.Hash{ExecutionSuccessEvent, executionFailureEvent, multiSigEvent}
 	if c.modules {
 		topics = append(topics, moduleSuccessEvent, moduleFailureEvent)
 	}
@@ -271,7 +273,7 @@ func (f *Finder) ReadNonce(ctx context.Context, safe ethrpc.Address, block ethrp
 func InReceipt(receipt ethrpc.Receipt, safe ethrpc.Address, safeTxHash ethrpc.Hash) (Execution, bool) {
 	for _, log := range receipt.Logs {
 		if log.Removed || log.Address != safe || len(log.Topics) == 0 ||
-			log.Topics[0] != executionSuccessEvent && log.Topics[0] != executionFailureEvent {
+			log.Topics[0] != ExecutionSuccessEvent && log.Topics[0] != executionFailureEvent {
 			continue
 		}
 		// The execution is the receipt's, whatever its logs say.
@@ -291,7 +293,7 @@ func decodeExecution(log ethrpc.Log) (Execution, bool) {
 		Block:    uint64(log.BlockNumber),
 		TxHash:   log.TransactionHash,
 		LogIndex: uint64(log.LogIndex),
-		Success:  log.Topics[0] == executionSuccessEvent,
+		Success:  log.Topics[0] == ExecutionSuccessEvent,
 		Log:      log,
 	}
 	switch {

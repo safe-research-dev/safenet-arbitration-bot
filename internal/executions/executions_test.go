@@ -175,7 +175,7 @@ func (c *chain) serve(t *testing.T) *ethrpc.Client {
 			}
 			nonce := new(big.Int).Set(c.nonce)
 			for _, log := range c.logs {
-				if log.BlockNumber > block && log.BlockNumber <= 200 && (log.Topics[0] == executionSuccessEvent || log.Topics[0] == executionFailureEvent) {
+				if log.BlockNumber > block && log.BlockNumber <= 200 && (log.Topics[0] == ExecutionSuccessEvent || log.Topics[0] == executionFailureEvent) {
 					nonce.Sub(nonce, big.NewInt(1))
 				}
 			}
@@ -394,31 +394,31 @@ func TestFind(t *testing.T) {
 	c.logs = []ethrpc.Log{
 		// A Safe 1.4.1 L2.
 		eventLog(viaEvent, hash(1), 100, 0),
-		executionLog(executionSuccessEvent, viaEvent.Hash(), hash(1), true, 100, 1),
+		executionLog(ExecutionSuccessEvent, viaEvent.Hash(), hash(1), true, 100, 1),
 		// A Safe 1.3.0, which doesn't index the hash, and a failed transaction.
 		executionLog(executionFailureEvent, viaCalldata.Hash(), hash(2), false, 110, 0),
-		executionLog(executionSuccessEvent, viaTrace.Hash(), hash(3), true, 120, 3),
-		executionLog(executionSuccessEvent, viaService.Hash(), hash(4), true, 130, 0),
-		executionLog(executionSuccessEvent, unknown.Hash(), hash(5), true, 140, 0),
+		executionLog(ExecutionSuccessEvent, viaTrace.Hash(), hash(3), true, 120, 3),
+		executionLog(ExecutionSuccessEvent, viaService.Hash(), hash(4), true, 130, 0),
+		executionLog(ExecutionSuccessEvent, unknown.Hash(), hash(5), true, 140, 0),
 		// Logs that aren't executions: another Safe's, a removed one, and malformed
 		// ones.
 		func() ethrpc.Log {
-			l := executionLog(executionSuccessEvent, hash(7), hash(6), true, 150, 0)
+			l := executionLog(ExecutionSuccessEvent, hash(7), hash(6), true, 150, 0)
 			l.Address = relayer
 			return l
 		}(),
 		func() ethrpc.Log {
-			l := executionLog(executionSuccessEvent, hash(7), hash(6), true, 150, 1)
+			l := executionLog(ExecutionSuccessEvent, hash(7), hash(6), true, 150, 1)
 			l.Removed = true
 			return l
 		}(),
 		func() ethrpc.Log {
-			l := executionLog(executionSuccessEvent, hash(7), hash(6), true, 150, 2)
+			l := executionLog(ExecutionSuccessEvent, hash(7), hash(6), true, 150, 2)
 			l.Data = nil
 			return l
 		}(),
 		// An execution after the last block.
-		executionLog(executionSuccessEvent, hash(8), hash(6), true, last+1, 0),
+		executionLog(ExecutionSuccessEvent, hash(8), hash(6), true, last+1, 0),
 	}
 	f := &Finder{
 		Eth: c.serve(t),
@@ -473,7 +473,7 @@ func TestFindWithoutNonce(t *testing.T) {
 	tx := transaction("calldata", 11)
 	c := &chain{
 		txs:  map[ethrpc.Hash]ethrpc.Transaction{hash(1): {To: &safe, Input: execCall(tx)}},
-		logs: []ethrpc.Log{executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
+		logs: []ethrpc.Log{executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
 	}
 	f := &Finder{Eth: c.serve(t), Service: service(t, map[ethrpc.Hash]*safenet.SafeTransaction{tx.Hash(): tx})}
 	var warnings []error
@@ -503,7 +503,7 @@ func TestFindWithNonceBeforeTheSearch(t *testing.T) {
 	c := &chain{
 		nonce: big.NewInt(0),
 		txs:   map[ethrpc.Hash]ethrpc.Transaction{hash(1): {To: &safe, Input: execCall(tx)}},
-		logs:  []ethrpc.Log{executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
+		logs:  []ethrpc.Log{executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
 	}
 	f := &Finder{Eth: c.serve(t)}
 	got, err := f.Find(t.Context(), safe, 0, 200)
@@ -521,7 +521,7 @@ func TestFindServiceFailure(t *testing.T) {
 	// than report it as unknown, with an error that doesn't have the service's
 	// response as is.
 	tx := transaction("service", 1)
-	c := &chain{logs: []ethrpc.Log{executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)}}
+	c := &chain{logs: []ethrpc.Log{executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)}}
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
 	for name, s := range map[string]*txservice.Client{
@@ -566,7 +566,7 @@ func TestFindNodeFailure(t *testing.T) {
 	// A node that fails rather than answers says nothing about the execution, so
 	// Find fails instead of reporting an unknown transaction, and stops reading.
 	tx := transaction("calldata", 1)
-	execLog := executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)
+	execLog := executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)
 	for _, method := range []string{"eth_call", "eth_getTransactionByHash"} {
 		for _, status := range []int{http.StatusInternalServerError, http.StatusForbidden, http.StatusOK} {
 			c := &chain{
@@ -590,7 +590,7 @@ func TestFindNodeError(t *testing.T) {
 	// whose state it doesn't have, is no answer about its nonce or the transaction
 	// that the node logged, even if it isn't transient.
 	tx := transaction("calldata", 1)
-	execLog := executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)
+	execLog := executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)
 	for _, method := range []string{"eth_call", "eth_getTransactionByHash"} {
 		for _, rpcErr := range []ethrpc.Error{
 			{Code: -32000, Message: "missing trie node 7b2ad5 (path ) state 0x7b2ad5 is not available"},
@@ -626,8 +626,8 @@ func TestFindNonceUnanswered(t *testing.T) {
 				hash(1): {Hash: hash(1), To: &safe, Input: execCall(first)}, hash(2): {Hash: hash(2), To: &relayer, Input: execCall(second)},
 			},
 			logs: []ethrpc.Log{
-				executionLog(executionSuccessEvent, first.Hash(), hash(1), true, 100, 0),
-				executionLog(executionSuccessEvent, second.Hash(), hash(2), true, 110, 0),
+				executionLog(ExecutionSuccessEvent, first.Hash(), hash(1), true, 100, 0),
+				executionLog(ExecutionSuccessEvent, second.Hash(), hash(2), true, 110, 0),
 			},
 		}
 		eth := c.serve(t)
@@ -664,7 +664,7 @@ func TestFindNonceOfCode(t *testing.T) {
 		"empty":  {nonce: big.NewInt(12), empty: true},
 	} {
 		c.txs = map[ethrpc.Hash]ethrpc.Transaction{hash(1): {To: &safe, Input: execCall(tx)}}
-		c.logs = []ethrpc.Log{executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)}
+		c.logs = []ethrpc.Log{executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)}
 		f := &Finder{Eth: c.serve(t), Service: service(t, map[ethrpc.Hash]*safenet.SafeTransaction{tx.Hash(): tx})}
 		var warnings []error
 		f.Warn = func(err error) { warnings = append(warnings, err) }
@@ -680,7 +680,7 @@ func TestFindTransactionNotIndexed(t *testing.T) {
 	// leaves out its calldata with a warning.
 	tx := transaction("calldata", 1)
 	c := &chain{
-		logs:  []ethrpc.Log{executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
+		logs:  []ethrpc.Log{executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
 		nonce: big.NewInt(2),
 	}
 	f := &Finder{Eth: c.serve(t), Service: service(t, map[ethrpc.Hash]*safenet.SafeTransaction{tx.Hash(): tx})}
@@ -696,7 +696,7 @@ func TestFindNonceTimeout(t *testing.T) {
 	// A nonce that the node didn't read in time says nothing about the Safe.
 	tx := transaction("calldata", 1)
 	c := &chain{
-		logs:   []ethrpc.Log{executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
+		logs:   []ethrpc.Log{executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
 		nonce:  big.NewInt(2),
 		txs:    map[ethrpc.Hash]ethrpc.Transaction{hash(1): {Hash: hash(1), To: &safe, Input: execCall(tx)}},
 		erring: map[string]ethrpc.Error{"eth_call": nodeTimeout},
@@ -715,8 +715,8 @@ func relayedChain(first, second *safenet.SafeTransaction) *chain {
 			hash(1): {Hash: hash(1), To: &relayer, Input: execCall(first)}, hash(2): {Hash: hash(2), To: &relayer, Input: execCall(second)},
 		},
 		logs: []ethrpc.Log{
-			executionLog(executionSuccessEvent, first.Hash(), hash(1), true, 100, 0),
-			executionLog(executionSuccessEvent, second.Hash(), hash(2), true, 110, 0),
+			executionLog(ExecutionSuccessEvent, first.Hash(), hash(1), true, 100, 0),
+			executionLog(ExecutionSuccessEvent, second.Hash(), hash(2), true, 110, 0),
 		},
 	}
 }
@@ -790,7 +790,7 @@ func TestFindTraceRateLimit(t *testing.T) {
 	tx := transaction("relayed", 1)
 	for _, rpcErr := range []*ethrpc.Error{nil, {Code: -32601, Message: "method not found"}, {Code: -32600, Message: "rate limited"}, &nodeTimeout} {
 		c := &chain{
-			logs:    []ethrpc.Log{executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
+			logs:    []ethrpc.Log{executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
 			nonce:   big.NewInt(2),
 			txs:     map[ethrpc.Hash]ethrpc.Transaction{hash(1): {Hash: hash(1), To: &relayer, Input: execCall(tx)}},
 			failing: map[string]int{"debug_traceTransaction": http.StatusTooManyRequests},
@@ -814,7 +814,7 @@ func TestFindTraceNull(t *testing.T) {
 		{`{"gas": 21000, "failed": false, "returnValue": "", "structLogs": []}`, "not a callTracer trace"},
 	} {
 		c := &chain{
-			logs:   []ethrpc.Log{executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
+			logs:   []ethrpc.Log{executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
 			nonce:  big.NewInt(2),
 			txs:    map[ethrpc.Hash]ethrpc.Transaction{hash(1): {Hash: hash(1), To: &relayer, Input: execCall(tx)}},
 			traces: map[ethrpc.Hash]any{hash(1): json.RawMessage(test.trace)},
@@ -849,7 +849,7 @@ func TestFindConnectionReset(t *testing.T) {
 	// fails rather than report it as unknown.
 	tx := transaction("calldata", 1)
 	c := &chain{
-		logs:      []ethrpc.Log{executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
+		logs:      []ethrpc.Log{executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 0)},
 		nonce:     big.NewInt(2),
 		txs:       map[ethrpc.Hash]ethrpc.Transaction{hash(1): {Hash: hash(1), To: &safe, Input: execCall(tx)}},
 		resetting: []string{"eth_getTransactionByHash"},
@@ -879,8 +879,8 @@ func TestFindLegacyHash(t *testing.T) {
 		nonce: big.NewInt(12),
 		txs:   map[ethrpc.Hash]ethrpc.Transaction{hash(1): {To: &safe, Input: execCall(viaCalldata)}},
 		logs: []ethrpc.Log{
-			executionLog(executionSuccessEvent, viaCalldata.LegacyHash(), hash(1), false, 100, 0),
-			executionLog(executionSuccessEvent, viaService.LegacyHash(), hash(2), false, 110, 0),
+			executionLog(ExecutionSuccessEvent, viaCalldata.LegacyHash(), hash(1), false, 100, 0),
+			executionLog(ExecutionSuccessEvent, viaService.LegacyHash(), hash(2), false, 110, 0),
 		},
 	}
 	f := &Finder{Eth: c.serve(t), Service: service(t, map[ethrpc.Hash]*safenet.SafeTransaction{viaService.LegacyHash(): viaService})}
@@ -902,7 +902,7 @@ func TestFindLeavesOutModules(t *testing.T) {
 	tx := transaction("service", 0)
 	c := &chain{nonce: big.NewInt(1), logs: []ethrpc.Log{
 		moduleLog(100, 0),
-		executionLog(executionSuccessEvent, tx.Hash(), hash(1), true, 100, 1),
+		executionLog(ExecutionSuccessEvent, tx.Hash(), hash(1), true, 100, 1),
 		moduleLog(110, 0),
 	}}
 	f := &Finder{Eth: c.serve(t), Service: service(t, map[ethrpc.Hash]*safenet.SafeTransaction{tx.Hash(): tx})}
@@ -913,7 +913,7 @@ func TestFindLeavesOutModules(t *testing.T) {
 	if len(got) != 1 || got[0].Transaction == nil {
 		t.Errorf("Find: got %+v, want the one execution", got)
 	}
-	want := []ethrpc.Hash{executionSuccessEvent, executionFailureEvent, multiSigEvent}
+	want := []ethrpc.Hash{ExecutionSuccessEvent, executionFailureEvent, multiSigEvent}
 	for _, topics := range c.topics {
 		if !slices.Equal(topics, want) {
 			t.Errorf("eth_getLogs topics: got %v, want %v", topics, want)
@@ -1010,15 +1010,15 @@ func TestInReceipt(t *testing.T) {
 	// Logs that aren't the Safe's execution of the hash come first: another
 	// contract's with the hash, a removed one, and one of another hash. The node
 	// leaves the transaction and the block out of the logs.
-	forged := executionLog(executionSuccessEvent, want, ethrpc.Hash{}, true, 0, 0)
+	forged := executionLog(ExecutionSuccessEvent, want, ethrpc.Hash{}, true, 0, 0)
 	forged.Address = target
-	removed := executionLog(executionSuccessEvent, want, ethrpc.Hash{}, true, 0, 1)
+	removed := executionLog(ExecutionSuccessEvent, want, ethrpc.Hash{}, true, 0, 1)
 	removed.Removed = true
 	receipt := ethrpc.Receipt{
 		TransactionHash: hash(1), BlockNumber: 100,
 		Logs: []ethrpc.Log{
 			forged, removed,
-			executionLog(executionSuccessEvent, hash(0x5e), ethrpc.Hash{}, true, 0, 2),
+			executionLog(ExecutionSuccessEvent, hash(0x5e), ethrpc.Hash{}, true, 0, 2),
 			executionLog(executionFailureEvent, want, ethrpc.Hash{}, false, 0, 3),
 		},
 	}

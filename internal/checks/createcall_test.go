@@ -197,3 +197,45 @@ func TestCreateNonceTransientError(t *testing.T) {
 		t.Errorf("Calls with eth_getTransactionCount failing: got error %v, want a transient one", err)
 	}
 }
+
+func TestCreate2By(t *testing.T) {
+	arachnid := ethrpc.MustParseAddress("0x4e59b44847b379578588920ca78fbf26c0b4956c")
+	singleton := ethrpc.MustParseAddress("0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7")
+	createCall := ethrpc.MustParseAddress("0x7cbB62EaA69F79e6873cD1ecB2392971036cFAa4")
+	caller := ethrpc.Address{19: 9}
+	salt, initCode := ethrpc.Hash{31: 3}, []byte{0x60, 0x00}
+	deploy := append(salt[:len(salt):len(salt)], initCode...)
+	perform := solabi.Call(solabi.Selector("performCreate2(uint256,bytes,bytes32)"), new(big.Int), initCode, salt)
+	hash := keccak256.Hash(initCode)
+	tests := []struct {
+		name      string
+		to        ethrpc.Address
+		operation safenet.Operation
+		value     int64
+		data      []byte
+		deployer  ethrpc.Address
+		want      bool
+	}{
+		{"deployment proxy", arachnid, safenet.OperationCall, 0, deploy, arachnid, true},
+		{"deployment proxy with value", arachnid, safenet.OperationCall, 5, deploy, arachnid, true},
+		{"singleton factory", singleton, safenet.OperationCall, 0, deploy, singleton, true},
+		{"delegate call to the proxy", arachnid, safenet.OperationDelegateCall, 0, deploy, arachnid, false},
+		{"data shorter than the salt", arachnid, safenet.OperationCall, 0, deploy[:31], arachnid, false},
+		{"CreateCall call", createCall, safenet.OperationCall, 0, perform, createCall, true},
+		{"CreateCall delegate call", createCall, safenet.OperationDelegateCall, 0, perform, caller, true},
+		{"CreateCall call with value", createCall, safenet.OperationCall, 1, perform, createCall, false},
+		{"CreateCall delegate call with value", createCall, safenet.OperationDelegateCall, 1, perform, caller, true},
+		{"CreateCall other function", createCall, safenet.OperationCall, 0, solabi.Call(solabi.Selector("performCreate(uint256,bytes)"), new(big.Int), initCode), createCall, false},
+		{"another account", caller, safenet.OperationCall, 0, deploy, caller, false},
+	}
+	for _, test := range tests {
+		got := Create2By(caller, test.to, test.operation, big.NewInt(test.value), test.data)
+		if (got != nil) != test.want {
+			t.Errorf("%s: got %+v, want a creation: %v", test.name, got, test.want)
+			continue
+		}
+		if got != nil && (got.Deployer != test.deployer || got.Method != "create2" || *got.Salt != salt || got.InitCodeHash != hash || got.Address != create.Address2(test.deployer, salt, hash)) {
+			t.Errorf("%s: got %+v, want the CREATE2 of %s", test.name, got, test.deployer)
+		}
+	}
+}

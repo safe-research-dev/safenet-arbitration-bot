@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"bytes"
+	"encoding/hex"
 	"fmt"
 	"math/big"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/safe-research/safenet-arbitration-bot/internal/create"
 	"github.com/safe-research/safenet-arbitration-bot/internal/e2e"
 	"github.com/safe-research/safenet-arbitration-bot/internal/ethrpc"
+	"github.com/safe-research/safenet-arbitration-bot/internal/keccak256"
 )
 
 // creationOutput is the JSON output of `arbot creation`.
@@ -76,8 +78,22 @@ func TestCreation(t *testing.T) {
 		t.Fatal("the deployment has no contract address")
 	}
 
+	// Arachnid's deployment proxy, which anvil doesn't have, and a call to it.
+	arachnid := ethrpc.MustParseAddress("0x4e59b44847b379578588920ca78fbf26c0b4956c")
+	arachnidCode, err := hex.DecodeString("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainnet.RPC(nil, "anvil_setCode", arachnid, ethrpc.Bytes(arachnidCode))
+	salt := ethrpc.Hash{31: 5}
+	derivedAddress := create.Address2(arachnid, salt, keccak256.Hash(initCode))
+	var proxyTx ethrpc.Hash
+	mainnet.RPC(&proxyTx, "eth_sendTransaction", map[string]any{"from": deployer, "to": arachnid, "data": ethrpc.Bytes(append(salt[:len(salt):len(salt)], initCode...)), "gas": "0x30d40"})
+	proxied := mainnet.Receipt(proxyTx)
+	mainnet.Mine(5)
+
 	arbot := e2e.NewArbot(t, mainnet)
-	safeBlock := uint64(mainnet.Header(uint64(viaFactory.BlockNumber) + 4).Number)
+	safeBlock := uint64(mainnet.Header(uint64(proxied.BlockNumber) + 4).Number)
 	path := filepath.Join(t.TempDir(), "request.json")
 	request := fmt.Sprintf(`{"proposal": {"safeBlock": %d, "transaction": {"chainId": %d, "safe": %q}}}`, safeBlock, ethrpc.Mainnet, empty)
 	if err := os.WriteFile(path, []byte(request), 0o644); err != nil {
@@ -137,6 +153,17 @@ func TestCreation(t *testing.T) {
 		stdout := arbot.Run(t, "creation", "-request-file", path, address.String())
 		if !bytes.Contains(stdout, []byte("No transaction found: the trace of block")) {
 			t.Errorf("creation: output has no reason:\n%s", stdout)
+		}
+	})
+
+	t.Run("derived", func(t *testing.T) {
+		// Anvil can't trace blocks, so a call to the deterministic deployment proxy
+		// shows the creation from its call data. Its caller is the sender.
+		got := creation(derivedAddress)
+		c := got.Creation
+		if got.Status != "created" || c == nil || c.TxHash == nil || *c.TxHash != proxied.TransactionHash || *c.Sender != deployer ||
+			*c.Deployer != arachnid || c.Caller == nil || *c.Caller != deployer || *c.Method != "create2" || *c.Source != "derived" || c.Reason != "" {
+			t.Errorf("creation: got %+v, want the transaction %s, a CREATE2 by %s, derived", got, proxied.TransactionHash, arachnid)
 		}
 	})
 

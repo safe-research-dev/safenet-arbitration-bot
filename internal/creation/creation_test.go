@@ -33,6 +33,13 @@ type node struct {
 	traceError  map[string]any
 	traceStatus int
 	requests    map[string]int
+	// codes are the code of other accounts, and slot0s the storage slot 0 of
+	// accounts, such as the singleton of a Safe proxy.
+	codes  map[ethrpc.Address]string
+	slot0s map[ethrpc.Address]ethrpc.Hash
+	// codesFrom is the first block at which the accounts of codes have their code,
+	// or 0 if they always have it.
+	codesFrom uint64
 	// noTransactionsArray leaves the transactions out of a full block.
 	noTransactionsArray bool
 	// laterCode is the account's code from the block laterFrom on, if it isn't "".
@@ -62,14 +69,25 @@ func (n *node) serve(t *testing.T) *ethrpc.Client {
 		case "eth_chainId":
 			res["result"] = "0x1"
 		case "eth_getCode":
+			var address ethrpc.Address
+			json.Unmarshal(req.Params[0], &address)
 			json.Unmarshal(req.Params[1], &block)
 			res["result"] = "0x"
-			if uint64(block) >= deployed {
+			if code, ok := n.codes[address]; ok {
+				res["result"] = code
+				if uint64(block) < n.codesFrom {
+					res["result"] = "0x"
+				}
+			} else if uint64(block) >= deployed {
 				res["result"] = "0x6001"
 				if n.laterCode != "" && uint64(block) >= n.laterFrom {
 					res["result"] = n.laterCode
 				}
 			}
+		case "eth_getStorageAt":
+			var address ethrpc.Address
+			json.Unmarshal(req.Params[0], &address)
+			res["result"] = n.slot0s[address]
 		case "eth_getBlockByNumber":
 			var full bool
 			json.Unmarshal(req.Params[1], &full)
