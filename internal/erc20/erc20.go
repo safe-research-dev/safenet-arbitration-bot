@@ -26,6 +26,8 @@ type Transfer struct {
 	To    ethrpc.Address `json:"to"`
 	// Value is the amount in the token's smallest unit.
 	Value *big.Int `json:"value"`
+	// Log is the log that the event was decoded from, as the node served it.
+	Log ethrpc.Log `json:"-"`
 }
 
 // TransfersFrom returns the Transfer events of any token that move tokens out
@@ -90,6 +92,7 @@ func scan(ctx context.Context, eth *ethrpc.Client, topics [][]ethrpc.Hash, fromB
 			From:     ethrpc.Address(log.Topics[1][12:]),
 			To:       ethrpc.Address(log.Topics[2][12:]),
 			Value:    new(big.Int).SetBytes(log.Data),
+			Log:      log,
 		})
 	}
 	return transfers, nil

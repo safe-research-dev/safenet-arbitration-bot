@@ -90,6 +90,8 @@ type Execution struct {
 	Source Source `json:"source,omitempty"`
 	// Transaction is nil if no source has a transaction with the hash SafeTxHash.
 	Transaction *safenet.SafeTransaction `json:"transaction"`
+	// Log is the log that the execution was decoded from, as the node served it.
+	Log ethrpc.Log `json:"-"`
 }
 
 // Finder finds the Safe transactions that a Safe executed on a chain.
@@ -290,6 +292,7 @@ func decodeExecution(log ethrpc.Log) (Execution, bool) {
 		TxHash:   log.TransactionHash,
 		LogIndex: uint64(log.LogIndex),
 		Success:  log.Topics[0] == executionSuccessEvent,
+		Log:      log,
 	}
 	switch {
 	case len(log.Topics) == 1 && len(log.Data) == 64:

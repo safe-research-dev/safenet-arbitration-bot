@@ -116,10 +116,17 @@ func TestReceivedBy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReceivedBy: %v", err)
 	}
+	for i := range got {
+		// Each transfer has the log that it was decoded from, as the node served it.
+		if l := got[i].Log; l.Address != safe || l.TransactionHash != got[i].TxHash || uint64(l.LogIndex) != got[i].LogIndex || len(l.Topics) != 2 || len(l.Data) != 32 {
+			t.Errorf("transfer %d: got the log %+v, want the one that it was decoded from", i, l)
+		}
+		got[i].Log = ethrpc.Log{}
+	}
 	want := []Transfer{
-		{100, ethrpc.Hash{0: 100}, 0, alice, safe, big.NewInt(10)},
-		{102, ethrpc.Hash{0: 102, 31: 3}, 3, bob, safe, big.NewInt(30)},
-		{104, ethrpc.Hash{0: 104, 31: 2}, 2, alice, safe, big.NewInt(40)},
+		{100, ethrpc.Hash{0: 100}, 0, alice, safe, big.NewInt(10), ethrpc.Log{}},
+		{102, ethrpc.Hash{0: 102, 31: 3}, 3, bob, safe, big.NewInt(30), ethrpc.Log{}},
+		{104, ethrpc.Hash{0: 104, 31: 2}, 2, alice, safe, big.NewInt(40), ethrpc.Log{}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ReceivedBy: got %+v, want %+v", got, want)
@@ -131,6 +138,9 @@ func TestReceivedBy(t *testing.T) {
 	got, err = ReceivedBy(t.Context(), eth, safe, &alice, 90, 108)
 	if err != nil {
 		t.Fatalf("ReceivedBy from alice: %v", err)
+	}
+	for i := range got {
+		got[i].Log = ethrpc.Log{}
 	}
 	if want := []Transfer{want[0], want[2]}; !reflect.DeepEqual(got, want) {
 		t.Errorf("ReceivedBy from alice: got %+v, want %+v", got, want)

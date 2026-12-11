@@ -719,9 +719,9 @@ func TestNullResult(t *testing.T) {
 		"BlockNumber":  func() (any, error) { return client.BlockNumber(t.Context()) },
 		"GetCode":      func() (any, error) { return client.GetCode(t.Context(), Address{}, 1) },
 		"GetStorageAt": func() (any, error) { return client.GetStorageAt(t.Context(), Address{}, Hash{}, 1) },
-		"GetLogs":      func() (any, error) { return client.GetLogs(t.Context(), LogFilter{}) },
+		"GetLogs":      func() (any, error) { return client.GetLogs(t.Context(), LogFilter{FromBlock: 0, ToBlock: 20}) },
 		"ScanLogs": func() (any, error) {
-			for log, err := range client.ScanLogs(t.Context(), LogFilter{FromBlock: 1, ToBlock: 1}) {
+			for log, err := range client.ScanLogs(t.Context(), LogFilter{FromBlock: 0, ToBlock: 20}) {
 				return log, err
 			}
 			return nil, nil
@@ -776,6 +776,8 @@ func TestLogsIncomplete(t *testing.T) {
 		{`[{` + address + `, ` + number + `, ` + txHash + `, "topics": null, ` + data + `, ` + index + `}]`, -1},
 		{`[{` + address + `, ` + number + `, ` + txHash + `, ` + topics + `, "data": null, ` + index + `}]`, -1},
 		{`[{` + address + `, ` + number + `, ` + txHash + `, ` + topics + `, ` + data + `, "logIndex": null}]`, -1},
+		// A log in a block that the filter (blocks 0 to 20) excludes isn't an answer.
+		{strings.Replace(log(""), `"blockNumber": "0x11"`, `"blockNumber": "0x15"`, 1), -1},
 		{`[]`, 0},
 		{log(""), 1},
 		{`[{` + zeros + `}]`, 1},
@@ -784,12 +786,15 @@ func TestLogsIncomplete(t *testing.T) {
 			fmt.Fprintf(w, `{"jsonrpc": "2.0", "id": %d, "result": %s}`, id, test.result)
 		})
 		client := connect(t, url)
-		logs, err := client.GetLogs(t.Context(), LogFilter{})
+		logs, err := client.GetLogs(t.Context(), LogFilter{FromBlock: 0, ToBlock: 20})
+		if test.logs < 0 && err != nil && !Transient(err) && strings.Contains(err.Error(), "outside the blocks") {
+			t.Errorf("GetLogs of a log outside the blocks: got %v, want an invalid response", err)
+		}
 		if test.logs < 0 && err == nil || test.logs >= 0 && (err != nil || len(logs) != test.logs) {
 			t.Errorf("GetLogs of the result %s: got %d logs, %v; want %d", test.result, len(logs), err, test.logs)
 		}
 		scanned, scanErr := 0, error(nil)
-		for _, err := range client.ScanLogs(t.Context(), LogFilter{FromBlock: 1, ToBlock: 1}) {
+		for _, err := range client.ScanLogs(t.Context(), LogFilter{FromBlock: 0, ToBlock: 20}) {
 			if err != nil {
 				scanErr = err
 				break
