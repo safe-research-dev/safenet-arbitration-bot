@@ -37,11 +37,14 @@ func must[T any](v T, err error) T {
 }
 
 // account is the state of an account that a fake node serves: its code, the
-// value of its storage slot 0, and its nonce.
+// value of its storage slot 0, its nonce, and what eth_call returns for a
+// selector. A call with another selector reverts, and one to an account without
+// results returns nothing.
 type account struct {
-	code  ethrpc.Bytes
-	slot0 ethrpc.Hash
-	nonce uint64
+	code    ethrpc.Bytes
+	slot0   ethrpc.Hash
+	nonce   uint64
+	results map[[4]byte][]byte
 }
 
 // proxy returns the account of a SafeProxy with code, whose singleton is
@@ -113,6 +116,22 @@ func (n *fakeNode) dialer(t *testing.T, block uint64) ethrpc.Dialer {
 			reply["result"] = read().code
 		case "eth_getTransactionCount":
 			reply["result"] = ethrpc.Quantity(read().nonce)
+		case "eth_call":
+			var c ethrpc.CallRequest
+			var at ethrpc.BlockNumber
+			if json.Unmarshal(req.Params[0], &c) != nil || json.Unmarshal(req.Params[1], &at) != nil || uint64(at) != block {
+				t.Errorf("eth_call: got params %s, want a call at block %d", req.Params, block)
+			}
+			a := n.accounts[c.To]
+			result, ok := a.results[[4]byte(c.Data[:4])]
+			switch {
+			case a.results == nil:
+				reply["result"] = "0x"
+			case !ok:
+				reply["error"] = map[string]any{"code": 3, "message": "execution reverted"}
+			default:
+				reply["result"] = ethrpc.Bytes(result)
+			}
 		case "eth_getStorageAt":
 			if len(req.Params) != 3 || string(req.Params[1]) != `"`+(ethrpc.Hash{}).String()+`"` {
 				t.Errorf("eth_getStorageAt: got params %s, want slot 0", req.Params)
