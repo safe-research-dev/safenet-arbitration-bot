@@ -16,7 +16,7 @@ If no case was accepted, replace the note above with this one:
 
 **`{{secure or insecure}}`** under {{the disputed rule that the transaction fails, such as `R-4.1`, or for secure, the disputed rules that it passes}}
 
-- **Decided by**: {{"`arbot classify`: <description>", "the `prosecutor`'s case, accepted by the `judge` in round <n>", or "no accepted case"}}
+- **Decided by**: {{"`arbot classify`: <description>", "`arbot classify`: every disputed rule passes (<rules>)", "the `prosecutor`'s case, accepted by the `judge` in round <n>", or "no accepted case"}}
 - **Reason**: {{one to three sentences: the rule, the fact that decides it, and why no exception applies}}
 - **Onchain action**: `{{resolveDispute(<request-id>, false, context) for insecure, or resolveDispute(<request-id>, true, context) for secure}}`, by Gnosis Chain block {{deadline}}
 

@@ -137,6 +137,21 @@ func Classify(ctx context.Context, dial ethrpc.Dialer, request *safenet.Request)
 	return classify(ctx, checks, dial, request)
 }
 
+// Analyze classifies request as Classify does, and finds the rules that it
+// passes (see Pass).
+func Analyze(ctx context.Context, dial ethrpc.Dialer, request *safenet.Request) (Result, error) {
+	c, err := Classify(ctx, dial, request)
+	if err != nil {
+		return Result{}, err
+	}
+	tx := &request.Proposal.Transaction
+	passes, err := partAPasses(ctx, &env{dial: dial, block: request.Proposal.SafeBlock}, &safeID{address: tx.Safe, chainID: tx.ChainID}, c)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Classification: c, Passes: passes}, nil
+}
+
 // classify is Classify with checks, which must be grouped by verdict in
 // verdictOrder. It returns an error if the proposal has no SafeBlock, as a
 // request read from a file can lack, rather than read the genesis state.

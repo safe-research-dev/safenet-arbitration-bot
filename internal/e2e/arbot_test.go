@@ -221,14 +221,17 @@ func TestPendingAndInfo(t *testing.T) {
 		}
 	})
 
-	// The Safe is a Safe 1.3.0, and no check decides its transaction.
+	// The Safe is a Safe 1.3.0, and no check decides its transaction, which passes
+	// R-4.0.
 	t.Run("classify", func(t *testing.T) {
 		got := decode[map[string]any](t, arbot.Run(t, "classify", "-json", frozen.ID.String()))
-		if want := map[string]any{"verdict": nil}; !reflect.DeepEqual(got, want) {
-			t.Errorf("classify: got %v, want %v", got, want)
+		pass := func(rule, description string) any { return map[string]any{"rule": rule, "description": description} }
+		wantJSON := map[string]any{"verdict": nil, "passes": []any{pass("R-4.0", "network and Safe that the Charter covers")}}
+		if !reflect.DeepEqual(got, wantJSON) {
+			t.Errorf("classify: got %v, want %v", got, wantJSON)
 		}
-		if got := string(arbot.Run(t, "classify", frozen.ID.String())); got != "unclassified\n" {
-			t.Errorf("classify: got output %q, want %q", got, "unclassified\n")
+		if got := string(arbot.Run(t, "classify", frozen.ID.String())); got != "unclassified\n"+networkPass {
+			t.Errorf("classify: got output %q, want %q", got, "unclassified\n"+networkPass)
 		}
 		stderr := arbot.Fail(t, 1, "classify", ethrpc.Hash{31: 1}.String())
 		if !bytes.Contains(stderr, []byte("request not found")) {
@@ -240,8 +243,8 @@ func TestPendingAndInfo(t *testing.T) {
 		if err := os.WriteFile(path, arbot.Run(t, "info", "-json", frozen.ID.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if got := string(arbot.Run(t, "classify", "-request-file", path)); got != "unclassified\n" {
-			t.Errorf("classify -request-file: got output %q, want %q", got, "unclassified\n")
+		if got := string(arbot.Run(t, "classify", "-request-file", path)); got != "unclassified\n"+networkPass {
+			t.Errorf("classify -request-file: got output %q, want %q", got, "unclassified\n"+networkPass)
 		}
 
 		// The same transaction by an account that isn't a Safe is insecure.

@@ -148,8 +148,8 @@ type safeAt struct {
 	block   uint64
 }
 
-// safeVersions caches safeVersion by safeAt, since checks run on every call of
-// a transaction, and a chain's state at a block doesn't change.
+// safeVersions caches safeSingleton by safeAt, since checks run on every call
+// of a transaction, and a chain's state at a block doesn't change.
 var safeVersions sync.Map
 
 // safeVersion returns the version of the Safe, as singletons has it, at env's
@@ -157,29 +157,44 @@ var safeVersions sync.Map
 // Safe must be on a network that the Charter covers, as it is for every check
 // after offNetwork.
 func safeVersion(ctx context.Context, env *env, safe *safeID) (string, error) {
+	s, err := safeSingleton(ctx, env, safe)
+	return s.version, err
+}
+
+// singleton is the singleton of a Safe, which is of a version that § 2.1 lists
+// if version isn't empty.
+type singleton struct {
+	address ethrpc.Address
+	version string
+}
+
+// safeSingleton returns the singleton of the Safe at env's block, with its
+// version, as safeVersion has it.
+func safeSingleton(ctx context.Context, env *env, safe *safeID) (singleton, error) {
 	key := safeAt{address: safe.address, chainID: safe.chainID.Uint64(), block: env.block}
-	if version, ok := safeVersions.Load(key); ok {
-		return version.(string), nil
+	if s, ok := safeVersions.Load(key); ok {
+		return s.(singleton), nil
 	}
 	client, err := env.dial(ctx, key.chainID)
 	if err != nil {
-		return "", err
+		return singleton{}, err
 	}
 	// The account is read with eth_getCode and eth_getStorageAt rather than with a
 	// single eth_getProof, since fewer nodes serve eth_getProof at older blocks.
 	block := ethrpc.BlockNumber(env.block)
 	code, err := client.GetCode(ctx, safe.address, block)
 	if err != nil {
-		return "", err
+		return singleton{}, err
 	}
-	var version string
+	var s singleton
 	if proxyVersion(code, key.chainID) != "" {
 		slot0, err := client.GetStorageAt(ctx, safe.address, ethrpc.Hash{}, block)
 		if err != nil {
-			return "", err
+			return singleton{}, err
 		}
-		version = singletons[ethrpc.Address(slot0[12:])]
+		s.address = ethrpc.Address(slot0[12:])
+		s.version = singletons[s.address]
 	}
-	safeVersions.Store(key, version)
-	return version, nil
+	safeVersions.Store(key, s)
+	return s, nil
 }
