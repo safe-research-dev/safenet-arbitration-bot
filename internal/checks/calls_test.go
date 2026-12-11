@@ -155,10 +155,10 @@ func TestCalls(t *testing.T) {
 				Address: safe, CodeHash: codeHash(safeProxy100), CodeSize: len(safeProxy100), Singleton: singleton141,
 			},
 			target: unidentified(contract(callOnly141, "MultiSendCallOnly", "1.4.1")),
-			calls: []Call{
-				{Kind: "batched", To: tokenAccount, Value: new(big.Int), Operation: safenet.OperationCall, Data: approve},
-				{Kind: "batched", To: safeAccount, Value: big.NewInt(1), Operation: safenet.OperationCall, Data: ethrpc.Bytes{}},
-			},
+			calls: []Call{{
+				Kind: "root", To: unidentified(contract(callOnly141, "MultiSendCallOnly", "1.4.1")), Value: new(big.Int),
+				Operation: safenet.OperationDelegateCall, Data: multiSendData(batch),
+			}},
 		},
 		{
 			name:   "MultiSend without code",
@@ -166,8 +166,8 @@ func TestCalls(t *testing.T) {
 			safe:   mainnetSafe,
 			target: noCode(ethrpc.MustParseAddress("0x218543288004CD07832472D464648173c77D7eB7")),
 			calls: []Call{{
-				Kind: "root", Placeholder: "reverting", To: noCode(ethrpc.MustParseAddress("0x218543288004CD07832472D464648173c77D7eB7")),
-				Value: new(big.Int), Operation: safenet.OperationCall, Data: ethrpc.Bytes{},
+				Kind: "root", To: noCode(ethrpc.MustParseAddress("0x218543288004CD07832472D464648173c77D7eB7")),
+				Value: new(big.Int), Operation: safenet.OperationCall, Data: multiSendData(batch),
 			}},
 		},
 	}

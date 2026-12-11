@@ -50,6 +50,14 @@ func TestExpandTransactionCalls(t *testing.T) {
 	callOnly150 := ethrpc.MustParseAddress("0xA83c336B20401Af773B6219BA5027174338D1836")
 	// withoutCode is a MultiSendCallOnly address that has no code.
 	withoutCode := ethrpc.MustParseAddress("0x40A2aCCbd92BCA938b02010E17A5b8929b49130D")
+	// multiSendWithoutCode is a MultiSend address that has no code.
+	multiSendWithoutCode := ethrpc.MustParseAddress("0x998739BFdAAdde7C933B942a68053933098f9EDa")
+	addOwner := call{
+		to:        safe,
+		value:     new(big.Int),
+		data:      solabi.Call(solabi.Selector("addOwnerWithThreshold(address,uint256)"), ethrpc.Address{19: 0x0e}, uint64(1)),
+		operation: safenet.OperationCall,
+	}
 
 	transfer := call{to: ethrpc.Address{19: 0x70}, value: big.NewInt(1), data: ethrpc.Bytes{}, operation: safenet.OperationCall}
 	library := call{to: ethrpc.Address{19: 0x71}, value: new(big.Int), data: ethrpc.Bytes{0x12, 0x34}, operation: safenet.OperationDelegateCall}
@@ -133,6 +141,30 @@ func TestExpandTransactionCalls(t *testing.T) {
 			batched(transfer, with(delegate(withoutCode, library), safenet.OperationCall)),
 			false,
 		},
+		{
+			"MultiSendCallOnly without code called with a value and no data",
+			withValue(with(withData(delegate(withoutCode), ethrpc.Bytes{}), safenet.OperationCall)),
+			[]call{withValue(with(withData(delegate(withoutCode), ethrpc.Bytes{}), safenet.OperationCall))},
+			false,
+		},
+		{
+			"MultiSendCallOnly without code called with another selector",
+			withValue(with(withData(delegate(withoutCode), ethrpc.Bytes{1, 2, 3, 4}), safenet.OperationCall)),
+			[]call{withValue(with(withData(delegate(withoutCode), ethrpc.Bytes{1, 2, 3, 4}), safenet.OperationCall))},
+			false,
+		},
+		{
+			"MultiSend without code called",
+			withValue(with(delegate(multiSendWithoutCode, transfer), safenet.OperationCall)),
+			[]call{withValue(with(delegate(multiSendWithoutCode, transfer), safenet.OperationCall))},
+			false,
+		},
+		{
+			"MultiSend without code delegate called with an owner change",
+			delegate(multiSendWithoutCode, addOwner),
+			[]call{delegate(multiSendWithoutCode, addOwner)},
+			false,
+		},
 		{"delegate call from MultiSendCallOnly", delegate(callOnly141, transfer, library), nil, true},
 		{
 			"delegate call from a MultiSendCallOnly that a batch calls",
@@ -154,7 +186,7 @@ func TestExpandTransactionCalls(t *testing.T) {
 			if test.reverts {
 				want = []call{revertingMultiSend(test.c.to)}
 			}
-			calls, unexpanded, err := expandTransactionCalls(t.Context(), tx, identifiedExcept(withoutCode))
+			calls, unexpanded, err := expandTransactionCalls(t.Context(), tx, identifiedExcept(withoutCode, multiSendWithoutCode))
 			if !equalCalls(calls, want) || unexpanded || err != nil {
 				t.Errorf("expandTransactionCalls() = %+v, %t, %v; want %+v, false", calls, unexpanded, err, want)
 			}
@@ -317,9 +349,12 @@ func TestMultiSendChecks(t *testing.T) {
 
 	// The transactions are by a Safe of version 1.5.0 at the zero address.
 	safeVersions.Clear()
-	node := &fakeNode{accounts: map[ethrpc.Address]account{{}: proxy(safeProxy150, singletonOf("1.5.0"))}}
-	dial := node.dialer(t, testSafeBlock)
 	multiSend150 := ethrpc.MustParseAddress("0x218543288004CD07832472D464648173c77D7eB7")
+	node := &fakeNode{accounts: map[ethrpc.Address]account{
+		{}:           proxy(safeProxy150, singletonOf("1.5.0")),
+		multiSend150: {code: ethrpc.Bytes{0x60, 0x80}},
+	}}
+	dial := node.dialer(t, testSafeBlock)
 	empty := safenet.SafeTransaction{
 		To:        multiSend150,
 		Data:      solabi.Call(multiSendSelector, []byte{}),
@@ -400,6 +435,44 @@ func TestMultiSendCallOnlyWithoutCode(t *testing.T) {
 			if len(calls.Calls) != 1 || calls.Calls[0].Placeholder != test.placeholder ||
 				calls.Calls[0].Value.Cmp(big.NewInt(test.value)) != 0 {
 				t.Errorf("Calls() = %+v; want one call with placeholder %q and value %d", calls.Calls, test.placeholder, test.value)
+			}
+		})
+	}
+}
+
+// TestMultiSendWithoutCodeIsNotReverting checks that a call with no data to a
+// MultiSend address, which has the fields of the placeholder for a call that
+// reverts, is only described as one if the contract is there: a call to an
+// address without code succeeds.
+func TestMultiSendWithoutCodeIsNotReverting(t *testing.T) {
+	multiSend141 := ethrpc.MustParseAddress("0x38869bf66a61cF6bDB996A6aE40D5853Fd43B526")
+	tx := safenet.SafeTransaction{To: multiSend141, Data: ethrpc.Bytes{}}
+	for _, test := range []struct {
+		name        string
+		code        ethrpc.Bytes
+		want        Classification
+		placeholder string
+	}{
+		{"with code", ethrpc.Bytes{0x60, 0x80}, invalidMultiSendCheck.classification(), "reverting"},
+		{"without code", nil, Classification{}, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			safeVersions.Clear()
+			node := &fakeNode{accounts: map[ethrpc.Address]account{
+				{}:           proxy(safeProxy100, singletonOf("1.4.1")),
+				multiSend141: {code: test.code},
+			}}
+			dial := node.dialer(t, testSafeBlock)
+			r := request(tx)
+			if got, err := Classify(t.Context(), dial, r); got != test.want || err != nil {
+				t.Errorf("Classify() = %+v, %v; want %+v", got, err, test.want)
+			}
+			calls, err := Calls(t.Context(), dial, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(calls.Calls) != 1 || calls.Calls[0].Placeholder != test.placeholder {
+				t.Errorf("Calls() = %+v; want one call with placeholder %q", calls.Calls, test.placeholder)
 			}
 		})
 	}
