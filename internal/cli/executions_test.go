@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -341,7 +342,8 @@ func TestExecutionsProposalBefore130(t *testing.T) {
 		}}}
 		config, _ := historyFiles(t, chain.serve(t), service.serve(t))
 		request := filepath.Join(t.TempDir(), "request.json")
-		r := fmt.Appendf(nil, `{"proposal": {"safeBlock": 200, "safeTxHash": %q, "transaction": {"chainId": 1, "safe": %q}}}`, tx.Hash(), historySafe)
+		r := fmt.Appendf(nil, `{"proposal": {"time": %q, "safeBlock": 200, "safeTxHash": %q, "transaction": {"chainId": 1, "safe": %q}}}`,
+			fakeBlockTime(201).Format(time.RFC3339), tx.Hash(), historySafe)
 		if err := os.WriteFile(request, r, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -366,6 +368,61 @@ func TestExecutionsProposalBefore130(t *testing.T) {
 		note := "\nThe execution in block 100, transaction " + hashOf(1).String() + ", is of the request's own Safe transaction, before the proposal, so it is onchain data (§ 2.8).\n"
 		if code != 0 || strings.Contains(stdout, note) != test.proposal || strings.Contains(stdout, "§ 3.6") {
 			t.Errorf("%s: got status %d and output\n%s%s\nwant the note on the request's own execution: %t", test.name, code, stdout, stderr, test.proposal)
+		}
+	}
+}
+
+// TestExecutionsProposalTime checks that the execution of the request's own
+// Safe transaction is only marked if its block's time is before the proposal's,
+// as `arbot status` requires, and that the command fails with a hint to write
+// the request file again if it isn't, while another transaction's execution at
+// that time is listed.
+func TestExecutionsProposalTime(t *testing.T) {
+	executionSuccess := solabi.Event("ExecutionSuccess(bytes32,uint256)")
+	payment := solabi.Uint(big.NewInt(0))
+	tx := &safenet.SafeTransaction{
+		ChainID: big.NewInt(1), Safe: historySafe, To: historyAlice, Value: big.NewInt(1), Data: []byte{},
+		SafeTxGas: new(big.Int), BaseGas: new(big.Int), GasPrice: new(big.Int), Nonce: new(big.Int),
+	}
+	for _, test := range []struct {
+		name     string
+		logged   ethrpc.Hash
+		proposed time.Time
+		wantErr  bool
+	}{
+		{"before the proposal", tx.Hash(), fakeBlockTime(101), false},
+		{"at the proposal", tx.Hash(), fakeBlockTime(100), true},
+		{"after the proposal", tx.Hash(), fakeBlockTime(99), true},
+		{"another transaction, after the proposal", tx.LegacyHash(), fakeBlockTime(99), false},
+	} {
+		listing := listedExecution(tx, hashOf(1), 100)
+		listing["safeTxHash"] = test.logged
+		service := &historyService{executions: []map[string]any{listing}, transactions: map[ethrpc.Hash]map[string]any{test.logged: listing}}
+		chain := &historyChain{nonce: big.NewInt(1), logs: []ethrpc.Log{{
+			Address: historySafe, Topics: []ethrpc.Hash{executionSuccess}, Data: append(test.logged[:], payment[:]...),
+			BlockNumber: 100, TransactionHash: hashOf(1),
+		}}}
+		config, _ := historyFiles(t, chain.serve(t), service.serve(t))
+		request := filepath.Join(t.TempDir(), "request.json")
+		r := fmt.Appendf(nil, `{"proposal": {"time": %q, "safeBlock": 200, "safeTxHash": %q, "transaction": {"chainId": 1, "safe": %q}}}`,
+			test.proposed.Format(time.RFC3339), tx.Hash(), historySafe)
+		if err := os.WriteFile(request, r, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, stdout, stderr := runArbot(t, "-config", config, "executions", "-json", "-all", "-request-file", request)
+		if !test.wantErr {
+			if code != 0 {
+				t.Errorf("%s: got status %d\n%s, want 0", test.name, code, stderr)
+			}
+			continue
+		}
+		wants := []string{
+			"the request's Safe block 200 isn't the last block of chain 1 before the proposal's time " + test.proposed.Format(time.RFC3339),
+			"the execution in block 100 is at " + fakeBlockTime(100).Format(time.RFC3339),
+			"run arbot info again",
+		}
+		if code != 1 || stdout != "" || slices.ContainsFunc(wants, func(want string) bool { return !strings.Contains(stderr, want) }) {
+			t.Errorf("%s: got status %d, stdout %q, stderr %q; want 1, no output, and an error containing %q", test.name, code, stdout, stderr, wants)
 		}
 	}
 }

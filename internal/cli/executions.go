@@ -225,6 +225,12 @@ func executionsCommand(ctx context.Context, e *env, args []string) error {
 	for i, x := range found {
 		report.Executions[i].Execution = x
 		if x.SafeTxHash == ref.SafeTxHash {
+			// The Safe block is the last before the proposal's time, so an execution in or
+			// before it is earlier, as arbot status requires.
+			if proposed := ref.request.Proposal.Time; !x.BlockTime.Before(proposed) {
+				return fmt.Errorf("the request's Safe block %d isn't the last block of chain %d before the proposal's time %s: the execution in block %d is at %s; run arbot info again to write the request file",
+					ref.SafeBlock, ref.ChainID, proposed.Format(time.RFC3339), x.Block, x.BlockTime.Format(time.RFC3339))
+			}
 			report.Executions[i].Proposal = true
 			proposal = &report.Executions[i]
 		}
