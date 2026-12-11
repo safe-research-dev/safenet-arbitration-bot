@@ -223,24 +223,26 @@ func (f *Finder) FindAll(ctx context.Context, safe ethrpc.Address, to ethrpc.Blo
 // counted reports whether the Safe's nonce counts the executions found at the
 // end of each block where something else may have changed it: each block with
 // an execution found that is a delegate call, or that Safe 1.1.1 or 1.2.0
-// executed, each of moduleBlocks, which have an execution by a module, and to.
-// There it must be one above the highest nonce of the executions found up to
-// the block, as executions leave it, or 0 if there are none, and, other than at
-// to, whose nonce is the history's, the Safe's singleton must be an official
-// Safe singleton, whose nonce() is the Safe's nonce. A delegate call or a
-// module can set the nonce to anything, which the nonces of the executions only
-// show if both executions of a reused nonce are found, and at to, after the
-// last execution, not even then. From Safe 1.3.0 on, a delegate call to
+// executed as a call to itself or a delegate call, each of moduleBlocks, which
+// have an execution by a module, and to. There it must be one above the highest
+// nonce of the executions found up to the block, as executions leave it, or 0
+// if there are none, and the Safe's singleton must be an official Safe
+// singleton, whose nonce() is the Safe's nonce. A delegate call or a module can
+// set the nonce to anything, which the nonces of the executions only show if
+// both executions of a reused nonce are found, and at to, after the last
+// execution, not even then. From Safe 1.3.0 on, a delegate call to
 // MultiSendCallOnly only makes calls, which, like an execution that is a call,
 // can only change the nonce through a module, whose executions are only found
 // in the blocks that FindAll reads. Before 1.3.0, a call to the Safe itself can
-// also run changeMasterCopy, which replaces the singleton, so any execution
-// whose hash is that of 1.1.1 and 1.2.0 is checked. An unknown execution may be
-// any delegate call. It warns about each block where the nonce or the singleton
-// isn't, once about those where it can't be read, such as at a block whose
-// state the node doesn't keep, and once about unknown executions. A read that
-// fails transiently, such as for a rate limit, returns its error instead, since
-// it says nothing about the nonce.
+// also run changeMasterCopy, which replaces the singleton, so an execution
+// whose hash is that of 1.1.1 and 1.2.0 is checked, if it is a call to the Safe
+// itself or a delegate call. A call to another contract can't, since
+// changeMasterCopy is authorized, and a nested execution logs its own. An
+// unknown execution may be any delegate call. It warns about each block where
+// the nonce or the singleton isn't, once about those where it can't be read,
+// such as at a block whose state the node doesn't keep, and once about unknown
+// executions. A read that fails transiently, such as for a rate limit, returns
+// its error instead, since it says nothing about the nonce.
 func (d *decoder) counted(ctx context.Context, moduleBlocks []uint64) (bool, error) {
 	delegateCalls := make(map[uint64]bool)
 	older := make(map[uint64]bool)
@@ -253,8 +255,9 @@ func (d *decoder) counted(ctx context.Context, moduleBlocks []uint64) (bool, err
 		}
 		if tx.Operation == safenet.OperationDelegateCall && !checks.MultiSendCallOnly(tx.To) {
 			delegateCalls[e.Block] = true
-		} else if tx.Hash() != e.SafeTxHash {
-			// It matched the older hash of Safe 1.1.1 and 1.2.0.
+		} else if tx.Hash() != e.SafeTxHash && (tx.To == d.safe || tx.Operation == safenet.OperationDelegateCall) {
+			// It matched the older hash of Safe 1.1.1 and 1.2.0, and can reach
+			// changeMasterCopy: a call to another contract can't, since it is authorized.
 			older[e.Block] = true
 		}
 	}
@@ -326,12 +329,25 @@ func (d *decoder) counted(ctx context.Context, moduleBlocks []uint64) (bool, err
 		d.warn(fmt.Errorf("the Safe's nonce at the end of %d blocks with a delegate call, an execution by Safe 1.1.1 or 1.2.0, or an execution by a module is unknown, so it may not count the executions", unread))
 		counted = false
 	}
-	// The nonce at to is the history's, so it needs no read. A set-back after the
-	// last execution found leaves no other trace.
+	// The nonce at to is the history's, so it needs no read, but its singleton
+	// does. A set-back after the last execution found leaves no other trace.
 	if to := uint64(d.to); !slices.Contains(blocks, to) {
-		if next, want := d.nexts[to], nonceAfter(to); next != nil && next.Cmp(want) != 0 {
-			d.warn(fmt.Errorf("the Safe's nonce at block %d is %s rather than %s, one above the highest nonce of the executions found, so the nonce doesn't count the executions", to, next, want))
-			counted = false
+		if next, want := d.nexts[to], nonceAfter(to); next != nil {
+			account, err := checks.NewCallReader(d.Eth, d.safe, ethrpc.BlockNumber(to)).Safe(ctx)
+			if ethrpc.Transient(err) {
+				return false, err
+			}
+			switch {
+			case err != nil:
+				d.warn(fmt.Errorf("the Safe's singleton at block %d is unknown, so its nonce() may not be the Safe's nonce: %w", to, err))
+				counted = false
+			case account.SingletonVersion == nil && !olderSingleton(account.Singleton, d.Eth.ChainID()):
+				d.warn(fmt.Errorf("the Safe's singleton at block %d is %s rather than an official Safe singleton, so its nonce() may not be the Safe's nonce", to, account.Singleton))
+				counted = false
+			case next.Cmp(want) != 0:
+				d.warn(fmt.Errorf("the Safe's nonce at block %d is %s rather than %s, one above the highest nonce of the executions found, so the nonce doesn't count the executions", to, next, want))
+				counted = false
+			}
 		}
 	}
 	if unknown {
