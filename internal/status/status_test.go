@@ -345,6 +345,8 @@ func TestCheck(t *testing.T) {
 	setBackBefore.setsNonce = new(int64(txNonce))
 	otherSetBack := other(450)
 	otherSetBack.setsNonce = new(int64(txNonce))
+	otherSetBackLater := other(520)
+	otherSetBackLater.setsNonce = new(int64(txNonce))
 	// rivalSetBack used the nonce before the Safe block; only the service has it.
 	rivalSetBack := execution{block: 450, safeTxHash: rival.Hash(), txHash: ethrpc.Hash{0: 0xbb, 31: 1}, setsNonce: new(int64(txNonce))}
 	rivalListing := listing(ethrpc.Hash{}, 0)
@@ -453,6 +455,14 @@ func TestCheck(t *testing.T) {
 			name: "nonce used before the Safe block and set back", latest: 550, executions: []execution{rivalSetBack},
 			service:    map[ethrpc.Hash]map[string]any{rival.Hash(): rivalListing},
 			wantStatus: NotExecuted, wantSource: SourceNonce, wantNote: "doesn't have the Safe transaction",
+		},
+		{
+			// No source has the transaction that used the nonce, and a delegate call set
+			// the nonce back, so the unknown execution may have been another transaction
+			// with it.
+			name: "not executed, with an unknown execution", latest: 550, executions: []execution{otherSetBackLater},
+			wantStatus: NotExecuted, wantSource: SourceNonce, wantScanned: &executions.BlockRange{FromBlock: 400, ToBlock: 550},
+			wantReason: "Executions of unknown transactions in blocks 500 to 550: 1, so another Safe transaction with the nonce isn't ruled out",
 		},
 		{
 			name: "nonce used by another transaction", executions: []execution{other(501), decoded(503, rival)}, startNonce: txNonce - 1,
@@ -887,6 +897,9 @@ func TestCheckScanFails(t *testing.T) {
 	}
 	if x := got.Execution; x.Status != Unknown || x.Source != "" || x.Block != nil || !strings.Contains(x.Reason, "block range too large") {
 		t.Errorf("Check: got execution %+v, want unknown, with the node's error", x)
+	}
+	if got.Execution.Scanned != nil {
+		t.Errorf("Check: got blocks %+v scanned, want none for a scan that the node refused", got.Execution.Scanned)
 	}
 	for _, result := range []string{"null", "{}", "[null]", "[{}]"} {
 		chain := &node{latest: 1000, startNonce: txNonce, executions: []execution{own(502)}, logsResult: json.RawMessage(result)}

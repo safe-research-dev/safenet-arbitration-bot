@@ -652,6 +652,16 @@ func TestRequestWrongConsensus(t *testing.T) {
 	wantError(t, sn, frozenID, "has PROPOSER")
 }
 
+// TestProgressWrongConsensus checks that Progress, like Request, fails for an
+// oracle whose PROPOSER isn't the Consensus.
+func TestProgressWrongConsensus(t *testing.T) {
+	f := loadFixture(t)
+	sn := New(f.dial(t), fixtureOracle, ethrpc.Address{19: 1})
+	if _, err := sn.Progress(t.Context(), frozenID); err == nil || !strings.Contains(err.Error(), "has PROPOSER") {
+		t.Errorf("Progress: got error %v, want one containing %q", err, "has PROPOSER")
+	}
+}
+
 func TestRequestProposalMismatch(t *testing.T) {
 	t.Run("request ID", func(t *testing.T) {
 		f := loadFixture(t)
