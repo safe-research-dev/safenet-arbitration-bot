@@ -232,7 +232,11 @@ type Receipt struct {
 	BlockNumber     BlockNumber `json:"blockNumber"`
 	// Status is 1 if the transaction succeeded and 0 if it reverted.
 	Status Quantity `json:"status"`
-	From   Address  `json:"from"`
+	// Root is the state root that a receipt before Byzantium has instead of a
+	// status, which such a receipt leaves out, so that Status reads 0. It is empty
+	// for a later one.
+	Root Bytes   `json:"root"`
+	From Address `json:"from"`
 	// To is nil for a transaction that creates a contract, and ContractAddress is
 	// the contract that it creates, or nil for any other transaction.
 	To              *Address `json:"to"`

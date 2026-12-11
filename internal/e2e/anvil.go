@@ -198,6 +198,9 @@ type Receipt struct {
 	Status          ethrpc.Quantity    `json:"status"`
 	GasUsed         ethrpc.Quantity    `json:"gasUsed"`
 	Logs            []ethrpc.Log       `json:"logs"`
+	// ContractAddress is the contract that a transaction with no recipient created,
+	// or nil for any other.
+	ContractAddress *ethrpc.Address `json:"contractAddress"`
 }
 
 // Log returns the receipt's log of event emitted by address, if any.
@@ -222,6 +225,16 @@ func (a *Anvil) Send(from, to ethrpc.Address, data ethrpc.Bytes, value *big.Int)
 	var hash ethrpc.Hash
 	a.rpc(&hash, "eth_sendTransaction", tx)
 	return hash
+}
+
+// Deploy sends a transaction from from with no recipient, which creates a
+// contract with the init code, waits for it to be mined, and returns its
+// receipt.
+func (a *Anvil) Deploy(from ethrpc.Address, initCode ethrpc.Bytes) *Receipt {
+	a.tb.Helper()
+	var hash ethrpc.Hash
+	a.rpc(&hash, "eth_sendTransaction", map[string]any{"from": from, "data": initCode})
+	return a.Receipt(hash)
 }
 
 // Receipt returns the receipt of the transaction hash, waiting for anvil to

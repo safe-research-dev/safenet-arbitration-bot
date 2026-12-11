@@ -35,5 +35,5 @@ Gaps:
 
 - Native currency sent out of the Safe, and ERC-721 transfers: `arbot transfers` doesn't list them.
 - Native currency, and ERC-20 transfers, sent to the Safe's address before it had code (a counterfactual Safe): they are in blocks before the creation block, which the scans exclude, or in the creation block, which they include.
-- The recipient's own history, creator and age, and who owns it: no `arbot` command.
+- The recipient's own history with other accounts, and who owns it: no `arbot` command. For a recipient that is a contract, `arbot creation -json -request-file <path> <recipient>` shows the block and time it got its code (its age at `safeBlock`), and the creation transaction, sender, caller and deployer when it finds them, as step 3 of `evidence-target-risk.md` describes. It can show an earlier or later incarnation for an account whose code was removed, and shows no creation for a `delegated` or `code-changed` account and no transaction where the node serves no trace.
 - Standard user behavior for comparable transactions (§ 2.9) and public labels (§ 2.7): no `arbot` command.

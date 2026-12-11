@@ -254,6 +254,46 @@ func TestGetCode(t *testing.T) {
 	}
 }
 
+// TestDeploymentBlock checks the bisection for the first block with code, for
+// an account that got its code in block 37 and one that has it from block 0.
+func TestDeploymentBlock(t *testing.T) {
+	for _, from := range []uint64{37, 0, 100} {
+		got, err := serveCode(t, from).DeploymentBlock(t.Context(), Address{19: 0xaa}, 100)
+		if err != nil || got != from {
+			t.Errorf("DeploymentBlock, code from block %d: got %d, %v", from, got, err)
+		}
+	}
+	// An account without code at the block has no deployment block.
+	if got, err := serveCode(t, 101).DeploymentBlock(t.Context(), Address{19: 0xaa}, 100); err == nil {
+		t.Errorf("DeploymentBlock, no code: got %d, want an error", got)
+	}
+}
+
+// serveCode starts a node whose account has code from block from on.
+func serveCode(t *testing.T, from uint64) *Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     uint64            `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		result := "0x1"
+		if req.Method == "eth_getCode" {
+			var block BlockNumber
+			json.Unmarshal(req.Params[1], &block)
+			result = "0x"
+			if uint64(block) >= from {
+				result = "0x6001"
+			}
+		}
+		json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	t.Cleanup(server.Close)
+	return connect(t, server.URL)
+}
+
 func TestGetBalance(t *testing.T) {
 	client := serve(t,
 		`{"jsonrpc": "2.0", "method": "eth_getBalance", "params": ["0x00000000000000000000000000000000000000aa", "0x10"]}`,
@@ -339,6 +379,37 @@ func TestGetBlockByNumber(t *testing.T) {
 	want := Block{Number: 40_000_000, Hash: Hash{31: 0xbb}, Timestamp: 0x68d3a000}
 	if block != want {
 		t.Errorf("GetBlockByNumber: got %+v, want %+v", block, want)
+	}
+}
+
+func TestBlockTransactions(t *testing.T) {
+	client := serve(t,
+		`{"jsonrpc": "2.0", "method": "eth_getBlockByNumber", "params": ["0x2625a00", true]}`,
+		`{"result": {"number": "0x2625a00", "transactions": [
+			{"hash": "0x00000000000000000000000000000000000000000000000000000000000000a1", "from": "0x00000000000000000000000000000000000000f1", "to": null, "input": "0x6000"},
+			{"hash": "0x00000000000000000000000000000000000000000000000000000000000000a2", "from": "0x00000000000000000000000000000000000000f2", "to": "0x00000000000000000000000000000000000000f3", "input": "0x"}
+		]}}`,
+	)
+	txs, err := client.BlockTransactions(t.Context(), 40_000_000)
+	if err != nil {
+		t.Fatalf("BlockTransactions: %v", err)
+	}
+	if len(txs) != 2 || txs[0].Hash != (Hash{31: 0xa1}) || txs[0].To != nil || txs[0].From != (Address{19: 0xf1}) || txs[1].To == nil || *txs[1].To != (Address{19: 0xf3}) {
+		t.Errorf("BlockTransactions: got %+v", txs)
+	}
+
+	// A block that the node doesn't have, or another block, isn't the block's.
+	for name, reply := range map[string]string{
+		"not found":     `{"result": null}`,
+		"another block": `{"result": {"number": "0x2625a01", "transactions": []}}`,
+		"no number":     `{"result": {"transactions": []}}`,
+		"no array":      `{"result": {"number": "0x2625a00"}}`,
+		"null array":    `{"result": {"number": "0x2625a00", "transactions": null}}`,
+	} {
+		client := serve(t, `{"jsonrpc": "2.0", "method": "eth_getBlockByNumber", "params": ["0x2625a00", true]}`, reply)
+		if txs, err := client.BlockTransactions(t.Context(), 40_000_000); err == nil {
+			t.Errorf("BlockTransactions, %s: got %+v, want an error", name, txs)
+		}
 	}
 }
 

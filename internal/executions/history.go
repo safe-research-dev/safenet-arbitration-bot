@@ -525,7 +525,7 @@ func (f *Finder) firstBlock(ctx context.Context, safe ethrpc.Address, to ethrpc.
 	if h.Creation != nil {
 		return h.Creation.Block, true
 	}
-	block, err := f.deployment(ctx, safe, to)
+	block, err := f.Eth.DeploymentBlock(ctx, safe, to)
 	if err != nil {
 		f.warn(fmt.Errorf("finding the block that %s was deployed in: %w", safe, err))
 		return 0, false
@@ -533,33 +533,6 @@ func (f *Finder) firstBlock(ctx context.Context, safe ethrpc.Address, to ethrpc.
 	// The code confirms the block, but no transaction.
 	h.Creation = &Creation{Block: block}
 	return block, true
-}
-
-// deployment returns the first block, up to to, at which safe has code. It
-// searches the blocks by bisection, which needs a node that serves the code of
-// old blocks.
-func (f *Finder) deployment(ctx context.Context, safe ethrpc.Address, to ethrpc.BlockNumber) (uint64, error) {
-	code, err := f.Eth.GetCode(ctx, safe, to)
-	if err != nil {
-		return 0, err
-	}
-	if len(code) == 0 {
-		return 0, fmt.Errorf("%s has no code at block %d", safe, to)
-	}
-	lo, hi := uint64(0), uint64(to)
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		code, err := f.Eth.GetCode(ctx, safe, ethrpc.BlockNumber(mid))
-		if err != nil {
-			return 0, err
-		}
-		if len(code) > 0 {
-			hi = mid
-		} else {
-			lo = mid + 1
-		}
-	}
-	return lo, nil
 }
 
 // Creation is the creation of a Safe's account.

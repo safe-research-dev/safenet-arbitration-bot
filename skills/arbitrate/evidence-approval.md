@@ -35,5 +35,5 @@ Gaps:
 
 - Operator approvals already in place for ERC-721 and ERC-1155 tokens, and approvals signed offchain.
 - The allowance after the batch.
-- The creator, creation transaction and age of the spender or the token, and its published attribution, such as a protocol's documented router addresses (§ 2.7, § 3.4): no `arbot` command.
+- The published attribution of the spender or the token, such as a protocol's documented router addresses (§ 2.7, § 3.4): no `arbot` command. Its creator and age: `arbot creation -json -request-file <path> <address>` shows the block and time it got its code (its age at `safeBlock`), and the creation transaction, sender, caller and deployer when it finds them, as step 3 of `evidence-target-risk.md` describes. It can show an earlier or later incarnation for an account whose code was removed, and shows no creation for a `delegated` or `code-changed` account or one whose creation it can't read.
 - The nature and scale of the interaction beyond `oracleData` and the Safe's history, and standard user behavior (§ 2.5, § 2.9).

@@ -3,10 +3,8 @@ package simulate
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"math/big"
-	"net/http"
 	"strings"
 
 	"github.com/safe-research/safenet-arbitration-bot/internal/ethrpc"
@@ -70,8 +68,6 @@ const maxTraceDepth = 1100
 func TraceCall(ctx context.Context, eth *ethrpc.Client, sim Simulation, block ethrpc.BlockNumber) (*Trace, error) {
 	var top *ethrpc.CallFrame
 	err := eth.RawRequest(ctx, &top, "debug_traceCall", sim.Request, block, map[string]any{"tracer": "callTracer"})
-	httpErr, refused := errors.AsType[*ethrpc.HTTPError](err)
-	_, answered := errors.AsType[*ethrpc.Error](err)
 	switch {
 	case err == nil && top == nil:
 		return nil, fmt.Errorf("tracing the call to %s: debug_traceCall: null result", sim.Request.To)
@@ -84,8 +80,7 @@ func TraceCall(ctx context.Context, eth *ethrpc.Client, sim Simulation, block et
 			return nil, fmt.Errorf("tracing the call to %s: debug_traceCall: the trace's top call isn't the simulated call", sim.Request.To)
 		}
 		return traceOf(top)
-	case refused && httpErr.StatusCode != http.StatusTooManyRequests,
-		!refused && answered && (!ethrpc.Transient(err) || ethrpc.TimedOut(err)):
+	case ethrpc.TraceUnavailable(err):
 		return &Trace{Reason: err.Error(), Calls: []Frame{}}, nil
 	}
 	return nil, fmt.Errorf("tracing the call to %s: %w", sim.Request.To, err)

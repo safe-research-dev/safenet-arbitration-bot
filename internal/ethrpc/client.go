@@ -162,6 +162,34 @@ func (c *Client) GetCode(ctx context.Context, address Address, block BlockNumber
 	return *result, nil
 }
 
+// DeploymentBlock returns the first block, up to to, at which the account has
+// code. It searches the blocks by bisection, which needs a node that serves the
+// code of old blocks, and assumes that the account never lost its code, as a
+// SELFDESTRUCT before Cancun and a redeployment would make it do.
+func (c *Client) DeploymentBlock(ctx context.Context, account Address, to BlockNumber) (uint64, error) {
+	code, err := c.GetCode(ctx, account, to)
+	if err != nil {
+		return 0, err
+	}
+	if len(code) == 0 {
+		return 0, fmt.Errorf("%s has no code at block %d", account, to)
+	}
+	lo, hi := uint64(0), uint64(to)
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		code, err := c.GetCode(ctx, account, BlockNumber(mid))
+		if err != nil {
+			return 0, err
+		}
+		if len(code) > 0 {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return lo, nil
+}
+
 // GetBalance returns the balance of address, in wei, as of block
 // (eth_getBalance).
 func (c *Client) GetBalance(ctx context.Context, address Address, block BlockNumber) (*big.Int, error) {
@@ -315,6 +343,32 @@ func (c *Client) GetBlockByNumber(ctx context.Context, number BlockNumber) (Bloc
 	return block, nil
 }
 
+// BlockTransactions returns the transactions of the block with the given number
+// (eth_getBlockByNumber with full transactions), in the order that the block
+// has them. A block that the node answers without a transactions array is an
+// invalid response (see InvalidResponse), not an empty block.
+func (c *Client) BlockTransactions(ctx context.Context, number BlockNumber) ([]Transaction, error) {
+	var result *struct {
+		Number       *BlockNumber   `json:"number"`
+		Transactions *[]Transaction `json:"transactions"`
+	}
+	if err := c.RawRequest(ctx, &result, "eth_getBlockByNumber", number, true); err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, fmt.Errorf("eth_getBlockByNumber: block %d not found", number)
+	}
+	// Another block's transactions would give them another block's creations.
+	if result.Number == nil || *result.Number != number {
+		return nil, fmt.Errorf("eth_getBlockByNumber: the node returned another block than %d", number)
+	}
+	// A block without the array, or with null, isn't a block with no transactions.
+	if result.Transactions == nil {
+		return nil, InvalidResponse(fmt.Errorf("eth_getBlockByNumber: the node returned block %d without its transactions", number))
+	}
+	return *result.Transactions, nil
+}
+
 // BlockTime returns the timestamp of the block with the given number, in UTC.
 // It reads the block's header the first time that it or GetBlockByNumber is
 // asked for the block, and returns the same time after. The read isn't shared,
@@ -407,6 +461,20 @@ func rateLimited(err error) bool {
 func throttled(err error) bool {
 	rpcErr, ok := errors.AsType[*Error](err)
 	return ok && rpcErr.Code == limitExceeded && strings.Contains(strings.ToLower(rpcErr.Message), "rate")
+}
+
+// TraceUnavailable reports whether err is a node's answer that it can't serve a
+// trace, which most public nodes can't, so the caller reports the trace as
+// unavailable instead of failing: a JSON-RPC error that isn't a rate limit, or
+// is a timeout, such as that the node doesn't serve the method or the block's
+// state, or a refusal with an HTTP error status other than 429, such as a 401
+// page or a 503. A rate limit, a dropped connection, and a response that isn't
+// JSON-RPC are failures, since the node may serve traces.
+func TraceUnavailable(err error) bool {
+	httpErr, refused := errors.AsType[*HTTPError](err)
+	_, answered := errors.AsType[*Error](err)
+	return refused && httpErr.StatusCode != http.StatusTooManyRequests ||
+		!refused && answered && (!Transient(err) || TimedOut(err))
 }
 
 // TimedOut reports whether err is the node's error for a request that ran past
