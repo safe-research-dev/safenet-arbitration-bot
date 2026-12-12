@@ -821,6 +821,26 @@ func TestDecodeCostPerExecution(t *testing.T) {
 	}
 }
 
+func TestByHashOfBothDomains(t *testing.T) {
+	// A trace has two calls to execTransaction with the same fields, and the Safe
+	// logged one of them with the hash of 1.3.0 and later and the other with the
+	// older one, which a nonce that was used again can do after an upgrade. Each
+	// call must match one of them, whichever logs first.
+	tx := transaction("batched", 0)
+	hashes := []ethrpc.Hash{tx.Hash(), tx.LegacyHash()}
+	for _, order := range [][]ethrpc.Hash{hashes, {hashes[1], hashes[0]}} {
+		var executions []Execution
+		for _, h := range order {
+			executions = append(executions, Execution{Block: 100, TxHash: hash(1), SafeTxHash: h})
+		}
+		d := &decoder{Finder: &Finder{Eth: (&chain{}).serve(t)}, safe: safe, to: 200, executions: executions}
+		got := d.byHash(0, []ethrpc.Bytes{execCall(tx), execCall(tx)}, []*big.Int{big.NewInt(0)})
+		if len(got) != 2 || got[hashes[0]] == nil || got[hashes[1]] == nil {
+			t.Errorf("byHash with the hashes %v got %d transactions, want one for each", order, len(got))
+		}
+	}
+}
+
 func TestFindAllNonceAfterDelegateCall(t *testing.T) {
 	// The execution at nonce 1 in block 110 is a delegate call. In the first case,
 	// it sets the nonce back to 1, which the service hides by leaving out the
@@ -1069,13 +1089,17 @@ func TestFindAllNonceAfterOlderCall(t *testing.T) {
 		{"kept", safe, safenet.OperationCall, true, false, true, ""},
 		{"Safe 1.3.0", safe, safenet.OperationCall, false, false, true, ""},
 		{"delegate call to MultiSendCallOnly by Safe 1.3.0", callOnly, safenet.OperationDelegateCall, false, false, true, ""},
+		// changeMasterCopy is authorized, so a call to another contract can't reach it,
+		// and the nonce isn't read, which the node would fail to.
+		{"call to another contract", target, safenet.OperationCall, true, false, true, ""},
 	} {
 		c := &chain{nonce: big.NewInt(2)}
 		hashOf := (*safenet.SafeTransaction).Hash
 		if test.older {
 			c.singletons = map[uint64]ethrpc.Address{100: singleton111, 130: singleton111}
 			hashOf = (*safenet.SafeTransaction).LegacyHash
-		} else {
+		}
+		if !test.older || test.to == target {
 			c.erringCalls = map[uint64]ethrpc.Error{100: missingState, 130: missingState}
 		}
 		txs := []*safenet.SafeTransaction{transaction("first", 0), transaction("last", 1)}
@@ -1108,6 +1132,38 @@ func TestFindAllNonceAfterOlderCall(t *testing.T) {
 	}
 }
 
+func TestFindAllSingletonAtSafeBlock(t *testing.T) {
+	// Three calls at the nonces 0 to 2 leave the Safe's nonce at 3, which the
+	// history takes from the Safe block, where no execution or module acted. Its
+	// nonce() only is the Safe's nonce if the singleton is an official one there.
+	singleton111 := ethrpc.MustParseAddress("0x34CfAC646f301356fAa8B21e94227e3583Fe3F5F")
+	for _, test := range []struct {
+		name      string
+		singleton ethrpc.Address
+		complete  bool
+		warning   string
+	}{
+		{"official singleton", ethrpc.MustParseAddress("0xd9Db270c1B5E3Bd161E8c8503c55cEABeE709552"), true, ""},
+		{"older singleton", singleton111, true, ""},
+		{"unofficial singleton", target, false, "the Safe's singleton at block 200 is " + target.String()},
+	} {
+		c := &chain{nonce: big.NewInt(3), singletons: map[uint64]ethrpc.Address{200: test.singleton}}
+		listings := listedCalls(c, 120)
+		var warnings []error
+		f := &Finder{Eth: c.serve(t), Service: historyService(t, listings), Warn: func(err error) { warnings = append(warnings, err) }}
+		got, err := f.FindAll(t.Context(), safe, 200)
+		if err != nil {
+			t.Fatalf("%s: FindAll: %v", test.name, err)
+		}
+		if got.Complete() != test.complete || len(got.Missing) != 0 || len(got.Executions) != 3 {
+			t.Errorf("%s: FindAll got %+v, complete %t; want 3 executions, none missing, complete %t", test.name, got, got.Complete(), test.complete)
+		}
+		if test.warning == "" && len(warnings) != 0 || test.warning != "" && (len(warnings) != 1 || !strings.Contains(warnings[0].Error(), test.warning)) {
+			t.Errorf("%s: warnings %v, want %q", test.name, warnings, test.warning)
+		}
+	}
+}
+
 func TestOlderSingleton(t *testing.T) {
 	// The 1.1.1 singleton is only official on Ethereum Mainnet and Gnosis Chain,
 	// and a § 2.1 singleton isn't one of the older ones.
@@ -1129,9 +1185,9 @@ func TestOlderSingleton(t *testing.T) {
 
 func TestFindAllSingletonUnanswered(t *testing.T) {
 	// The execution at nonce 1 in block 110 is a delegate call that keeps the
-	// nonce, but the node doesn't answer for the Safe's singleton there, which
-	// leaves the history incomplete, unless the read timed out, which fails
-	// FindAll.
+	// nonce, but the node doesn't answer for the Safe's singleton there or at the
+	// Safe block, which leaves the history incomplete, unless the read timed out,
+	// which fails FindAll.
 	txs := []*safenet.SafeTransaction{transaction("first", 0), transaction("delegate call", 1), transaction("last", 2)}
 	for _, rpcErr := range []ethrpc.Error{missingState, nodeTimeout} {
 		c := &chain{nonce: big.NewInt(3), erring: map[string]ethrpc.Error{"eth_getStorageAt": rpcErr}}
@@ -1152,8 +1208,10 @@ func TestFindAllSingletonUnanswered(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v: FindAll: %v", &rpcErr, err)
 		}
-		if got.Complete() || len(warnings) != 1 || !strings.Contains(warnings[0].Error(), "at the end of 1 blocks with a delegate call, an execution by Safe 1.1.1 or 1.2.0, or an execution by a module is unknown") {
-			t.Errorf("%v: FindAll got %+v, warnings %v; want an incomplete history, with a warning about block 110", &rpcErr, got, warnings)
+		if got.Complete() || len(warnings) != 2 ||
+			!strings.Contains(warnings[0].Error(), "at the end of 1 blocks with a delegate call, an execution by Safe 1.1.1 or 1.2.0, or an execution by a module is unknown") ||
+			!strings.Contains(warnings[1].Error(), "the Safe's singleton at block 200 is unknown") {
+			t.Errorf("%v: FindAll got %+v, warnings %v; want an incomplete history, with warnings about block 110 and the Safe block", &rpcErr, got, warnings)
 		}
 	}
 }
