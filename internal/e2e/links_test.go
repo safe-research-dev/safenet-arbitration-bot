@@ -33,7 +33,16 @@ type linksOutput struct {
 		TxHash ethrpc.Hash `json:"txHash"`
 		Fields []string    `json:"fields"`
 	} `json:"executions"`
-	Unchecked []any `json:"unchecked"`
+	Unchecked    []any `json:"unchecked"`
+	Transactions []struct {
+		TxHash ethrpc.Hash `json:"txHash"`
+		Roles  []string    `json:"roles"`
+		Logs   []struct {
+			Emitter ethrpc.Address `json:"emitter"`
+			Where   []string       `json:"where"`
+			Event   string         `json:"event"`
+		} `json:"logs"`
+	} `json:"transactions"`
 }
 
 // TestLinks runs `arbot links` against real Safe 1.3.0 contracts on anvil: the
@@ -75,7 +84,7 @@ func TestLinks(t *testing.T) {
 	// scanning the blocks between them.
 	toAlice, listedFirst := exec(alice, nil)
 	packed, _ := exec(bob, append([]byte{0}, alice[:]...))
-	_, listedLast := exec(bob, []byte("unrelated"))
+	last, listedLast := exec(bob, []byte("unrelated"))
 	service := e2e.NewTxService(t)
 	service.ListExecutions(listedFirst, listedLast)
 	// A transfer after the proposal, which the evidence must not include.
@@ -109,9 +118,41 @@ func TestLinks(t *testing.T) {
 		t.Errorf("links: got the executions %+v, want the one to alice, then the one with her address in its data", got.Executions)
 	}
 
+	// The transactions read are the executions and the inflows, and the logs that
+	// name alice are the fee token's Transfer of her token and the Safe's
+	// SafeReceived event of her ether, which have her in a topic.
+	type logJSON struct {
+		Emitter ethrpc.Address
+		Where   []string
+		Event   string
+	}
+	wantTxs := map[ethrpc.Hash]struct {
+		roles string
+		logs  []logJSON
+	}{
+		toAlice.TransactionHash: {"execution", nil},
+		packed.TransactionHash:  {"execution", nil},
+		last.TransactionHash:    {"execution", nil},
+		tokenIn.TransactionHash: {"inflow", []logJSON{{token, []string{"topic"}, "Transfer"}}},
+		etherIn.TransactionHash: {"inflow", []logJSON{{safe, []string{"topic"}, "SafeReceived"}}},
+	}
+	if len(got.Transactions) != len(wantTxs) {
+		t.Errorf("links: got the transactions %+v, want %d", got.Transactions, len(wantTxs))
+	}
+	for _, x := range got.Transactions {
+		want, ok := wantTxs[x.TxHash]
+		var logs []logJSON
+		for _, l := range x.Logs {
+			logs = append(logs, logJSON{l.Emitter, l.Where, l.Event})
+		}
+		if !ok || strings.Join(x.Roles, ",") != want.roles || !reflect.DeepEqual(logs, want.logs) {
+			t.Errorf("links: got the transaction %+v, want the roles %q and the logs %+v", x, want.roles, want.logs)
+		}
+	}
+
 	// Another account has no link with the Safe.
 	got = decode[linksOutput](t, arbot.Run(t, "links", "-json", "-request-file", path, ethrpc.Address{19: 9}.String()))
-	if len(got.TransfersOut)+len(got.TransfersIn)+len(got.Executions) != 0 {
+	if len(got.TransfersOut)+len(got.TransfersIn)+len(got.Executions) != 0 || len(got.Transactions) != len(wantTxs) {
 		t.Errorf("links of an unrelated account: got %+v, want none", got)
 	}
 

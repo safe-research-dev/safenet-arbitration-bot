@@ -39,7 +39,31 @@ type linksReport struct {
 	// Unchecked are the executions whose Safe transaction no source has, so that
 	// none is known to name the address or not.
 	Unchecked []uncheckedExecution `json:"unchecked"`
+	// Transactions are the transactions of the range whose logs were searched for
+	// the address: the creation of the Safe, its executions, and every ERC-20 and
+	// native transfer into it, whoever sent it. It is empty if Search says that
+	// they weren't read.
+	Transactions []links.Transaction `json:"transactions"`
+	Search       linksSearch         `json:"search"`
 }
+
+// linksSearch is whether `arbot links` read the receipts of the transactions of
+// the range.
+type linksSearch struct {
+	// Read is false if there are more than Cap transactions, so that none were
+	// read, and the rest of the output stands.
+	Read bool `json:"read"`
+	// Count is the number of transactions to read, and Cap the most that it reads.
+	Count int `json:"count"`
+	Cap   int `json:"cap"`
+	// Creation is whether the creation transaction is among them: it isn't if it is
+	// unknown, or before the range.
+	Creation bool `json:"creation"`
+}
+
+// maxLinkTransactions is the most transactions that `arbot links` reads the
+// receipts of. Above it, it reports that it didn't read any, rather than some.
+const maxLinkTransactions = 1000
 
 // linksRange is a range of blocks, including both ends. FromCreation is whether
 // it starts at the block that created the Safe's account. It doesn't say that
@@ -118,6 +142,16 @@ func linksCommand(ctx context.Context, e *env, args []string) error {
 		fmt.Fprintf(out, "the Safe's nonce, whether the executions use every nonce below it, and the nonces that they don't.\n")
 		fmt.Fprintf(out, "Executions by modules aren't listed. An execution whose Safe transaction no source has is listed as\n")
 		fmt.Fprintf(out, "unchecked: it may name the address.\n\n")
+		fmt.Fprintf(out, "It also reads the receipts of the transactions in the range: the one that created the Safe, if it is\n")
+		fmt.Fprintf(out, "known, those of its executions, and those of every transfer into the Safe, from any sender, since the\n")
+		fmt.Fprintf(out, "one that funded it may not be the address. For each, it reports its roles, sender, and target, and the\n")
+		fmt.Fprintf(out, "logs that name the address: emitted by it, or with its 20 bytes in a topic or the data, with the name of\n")
+		fmt.Fprintf(out, "the well-known event that the log is, if it is one, as arbot events decodes it. Any contract can emit a\n")
+		fmt.Fprintf(out, "log with the signature of a well-known event, so check the emitter. It doesn't read the receipts of\n")
+		fmt.Fprintf(out, "executions by modules, which don't use a nonce, of ERC-721 transfers into the Safe, or of native currency\n")
+		fmt.Fprintf(out, "that reached it without a SafeReceived event, so a log of those isn't searched. If there are more than\n")
+		fmt.Fprintf(out, "%d transactions to read, it reads none, and says so in the search: read the ones that matter with\n", maxLinkTransactions)
+		fmt.Fprintf(out, "arbot events, or use -blocks for a shorter range.\n\n")
 		flags.PrintDefaults()
 	}
 	if err := parse(flags, args, 1); err != nil {
@@ -154,6 +188,7 @@ func linksCommand(ctx context.Context, e *env, args []string) error {
 			Nonce:   history.Nonce, Complete: history.Complete(), Missing: history.Missing, Creation: history.Creation,
 		},
 		TransfersOut: []transfer{}, TransfersIn: []transfer{}, Executions: []linkedExecution{}, Unchecked: []uncheckedExecution{},
+		Transactions: []links.Transaction{},
 	}
 	report.Range = linksBlocks(history.Creation, ref.SafeBlock, *blocks)
 	if !report.Range.FromCreation {
@@ -213,6 +248,68 @@ func linksCommand(ctx context.Context, e *env, args []string) error {
 	// FindAll warns about anything else that leaves the history incomplete.
 	if len(history.Missing) > 0 {
 		finder.Warn(fmt.Errorf("the executions found don't account for every nonce below the Safe's nonce %s at block %d", history.Nonce, ref.SafeBlock))
+	}
+
+	// The transactions of the range: the creation, the executions, and the inflows
+	// from any sender, since the one that funded the Safe may not be the address.
+	candidates := map[ethrpc.Hash]*links.Candidate{}
+	// add notes that the transaction has the role, found in the logs, if any.
+	var rangeErr error
+	add := func(hash ethrpc.Hash, role string, block uint64, logs ...ethrpc.Log) *links.Candidate {
+		// A log outside the requested range is a node's invalid answer to the scan.
+		for _, l := range logs {
+			if l.BlockNumber < ethrpc.BlockNumber(report.Range.FromBlock) || l.BlockNumber > ethrpc.BlockNumber(report.Range.ToBlock) {
+				rangeErr = cmp.Or(rangeErr, ethrpc.InvalidResponse(fmt.Errorf("the node returned a log of transaction %s in block %d, outside the blocks %d to %d that were read", hash, l.BlockNumber, report.Range.FromBlock, report.Range.ToBlock)))
+			}
+		}
+		c := candidates[hash]
+		if c == nil {
+			c = &links.Candidate{Block: block}
+			candidates[hash] = c
+		}
+		if !slices.Contains(c.Roles, role) {
+			c.Roles = append(c.Roles, role)
+		}
+		c.Logs = append(c.Logs, logs...)
+		return c
+	}
+	if c := history.Creation; c != nil && c.TxHash != nil && c.Block >= report.Range.FromBlock {
+		add(*c.TxHash, links.RoleCreation, c.Block)
+	}
+	for _, x := range history.Executions {
+		if x.Block >= report.Range.FromBlock {
+			c := add(x.TxHash, links.RoleExecution, x.Block, x.Log)
+			// A transaction can execute several Safe transactions.
+			c.Proposal = c.Proposal || x.SafeTxHash == ref.SafeTxHash
+		}
+	}
+	anyIn, err := erc20.TransfersTo(ctx, ref.eth, ref.Safe, nil, from, to)
+	if err != nil {
+		return err
+	}
+	anyReceived, err := native.ReceivedBy(ctx, ref.eth, ref.Safe, nil, from, to)
+	if err != nil {
+		return err
+	}
+	for _, t := range anyIn {
+		add(t.TxHash, links.RoleInflow, t.Block, t.Log)
+	}
+	for _, t := range anyReceived {
+		add(t.TxHash, links.RoleInflow, t.Block, t.Log)
+	}
+	if rangeErr != nil {
+		return rangeErr
+	}
+	report.Search = linksSearch{Read: len(candidates) <= maxLinkTransactions, Count: len(candidates), Cap: maxLinkTransactions}
+	if c := history.Creation; c != nil && c.TxHash != nil {
+		report.Search.Creation = candidates[*c.TxHash] != nil
+	}
+	if report.Search.Read {
+		if report.Transactions, err = links.Search(ctx, ref.eth, address, ref.SafeBlock, candidates); err != nil {
+			return err
+		}
+	} else {
+		finder.Warn(fmt.Errorf("the Safe has %d transactions in blocks %d to %d, more than the %d that links reads the logs of, so it read none: read the ones that matter with %s events", len(candidates), from, to, maxLinkTransactions, e.progname))
 	}
 
 	if *asJSON {
@@ -306,6 +403,40 @@ func (r *linksReport) write(e *env) error {
 	if len(r.Unchecked) > 0 {
 		fmt.Fprintf(e.stdout, "\n%d executions have no known Safe transaction, so they may name the address: %s\n", len(r.Unchecked), uncheckedTxs(r.Unchecked))
 	}
+
+	s := r.Search
+	switch {
+	case !s.Read:
+		fmt.Fprintf(e.stdout, "\nTransactions not read: %d, more than the %d that links reads. Read the ones that matter with arbot events.\n", s.Count, s.Cap)
+	case s.Creation:
+		fmt.Fprintf(e.stdout, "\nTransactions read: the creation, the executions and the ERC-20 and native inflows in blocks %d to %d\n\n", r.Range.FromBlock, r.Range.ToBlock)
+	default:
+		fmt.Fprintf(e.stdout, "\nTransactions read: the executions and the ERC-20 and native inflows in blocks %d to %d. The creation transaction is unknown or before the range, so its logs weren't read.\n\n", r.Range.FromBlock, r.Range.ToBlock)
+	}
+	if s.Read && len(r.Transactions) == 0 {
+		fmt.Fprintln(w, "none")
+	} else if s.Read {
+		fmt.Fprintln(w, "BLOCK\tTRANSACTION\tROLES\tFROM\tTO\tLOGS THAT NAME THE ADDRESS")
+		for _, t := range r.Transactions {
+			to := "-"
+			if t.To != nil {
+				to = t.To.String()
+			}
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%d\n", t.Block, t.TxHash, roles(t), t.From, to, len(t.Logs))
+		}
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	for _, t := range r.Transactions {
+		for _, l := range t.Logs {
+			event := l.Event
+			if event == "" {
+				event = "unknown event"
+			}
+			fmt.Fprintf(e.stdout, "\nLog %d of %s, emitted by %s (%s), names the address in its %s\n", l.LogIndex, t.TxHash, l.Emitter, event, strings.Join(l.Where, " and "))
+		}
+	}
 	return nil
 }
 
@@ -316,4 +447,14 @@ func uncheckedTxs(list []uncheckedExecution) string {
 		hashes[i] = x.TxHash.String()
 	}
 	return strings.Join(hashes, ", ")
+}
+
+// roles returns the roles of a transaction for the text output, marking the one
+// that executed the request's own Safe transaction.
+func roles(t links.Transaction) string {
+	s := strings.Join(t.Roles, ", ")
+	if t.Proposal {
+		s += " (the request's own transaction)"
+	}
+	return s
 }

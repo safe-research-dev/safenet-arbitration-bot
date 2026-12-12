@@ -435,13 +435,20 @@ func TestFind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Find: %v", err)
 	}
+	for i := range got {
+		// Each execution has the log that it was decoded from, as the node served it.
+		if l := got[i].Log; l.Address != safe || l.TransactionHash != got[i].TxHash || uint64(l.LogIndex) != got[i].LogIndex || len(l.Topics) == 0 {
+			t.Errorf("execution %d: got the log %+v, want the one that it was decoded from", i, l)
+		}
+		got[i].Log = ethrpc.Log{}
+	}
 
 	want := []Execution{
-		{100, time.Time{}, hash(1), 1, viaEvent.Hash(), true, big.NewInt(9), SourceEvent, viaEvent},
-		{110, time.Time{}, hash(2), 0, viaCalldata.Hash(), false, big.NewInt(9), SourceCalldata, viaCalldata},
-		{120, time.Time{}, hash(3), 3, viaTrace.Hash(), true, big.NewInt(9), SourceTrace, viaTrace},
-		{130, time.Time{}, hash(4), 0, viaService.Hash(), true, big.NewInt(9), SourceService, viaService},
-		{140, time.Time{}, hash(5), 0, unknown.Hash(), true, big.NewInt(9), "", nil},
+		{100, time.Time{}, hash(1), 1, viaEvent.Hash(), true, big.NewInt(9), SourceEvent, viaEvent, ethrpc.Log{}},
+		{110, time.Time{}, hash(2), 0, viaCalldata.Hash(), false, big.NewInt(9), SourceCalldata, viaCalldata, ethrpc.Log{}},
+		{120, time.Time{}, hash(3), 3, viaTrace.Hash(), true, big.NewInt(9), SourceTrace, viaTrace, ethrpc.Log{}},
+		{130, time.Time{}, hash(4), 0, viaService.Hash(), true, big.NewInt(9), SourceService, viaService, ethrpc.Log{}},
+		{140, time.Time{}, hash(5), 0, unknown.Hash(), true, big.NewInt(9), "", nil, ethrpc.Log{}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		for i := range got {

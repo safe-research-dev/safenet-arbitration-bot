@@ -189,7 +189,8 @@ func (c *Client) GetLogs(ctx context.Context, filter LogFilter) ([]Log, error) {
 // ScanLogs reads its chunks with it too, so both fail on a result that isn't
 // logs: null, or a log without its address, block number, transaction hash,
 // topics, data, or index, which every log has, rather than read it as no logs,
-// as a log of the zero address in block 0, or as one at index 0.
+// as a log of the zero address in block 0, or as one at index 0. A log outside
+// the filter's blocks is an invalid response (see InvalidResponse) too.
 func (c *Client) getLogs(ctx context.Context, retryable func(error) bool, filter LogFilter) ([]Log, error) {
 	var result *[]logEntry
 	if err := c.retrying(ctx, retryable, &result, "eth_getLogs", filter); err != nil {
@@ -203,6 +204,11 @@ func (c *Client) getLogs(ctx context.Context, retryable func(error) bool, filter
 	for i, entry := range *result {
 		if entry.Address == nil || entry.BlockNumber == nil || entry.TransactionHash == nil || entry.Topics == nil || entry.Data == nil || entry.LogIndex == nil {
 			return nil, fmt.Errorf("eth_getLogs: a log for blocks %d to %d has no address, block number, transaction hash, topics, data, or index", filter.FromBlock, filter.ToBlock)
+		}
+		// A log of a block that the filter excludes is the node's invalid answer, which
+		// would admit evidence from after the block that the caller reads up to.
+		if *entry.BlockNumber < filter.FromBlock || *entry.BlockNumber > filter.ToBlock {
+			return nil, InvalidResponse(fmt.Errorf("eth_getLogs: a log in block %d is outside the blocks %d to %d that were asked for", *entry.BlockNumber, filter.FromBlock, filter.ToBlock))
 		}
 		logs[i] = entry.Log
 		logs[i].Address, logs[i].BlockNumber, logs[i].TransactionHash = *entry.Address, *entry.BlockNumber, *entry.TransactionHash
@@ -400,6 +406,11 @@ func refused(err error) bool {
 type invalidResponse struct{ error }
 
 func (e invalidResponse) Unwrap() error { return e.error }
+
+// InvalidResponse marks err as a response of a node that doesn't fit its
+// request, such as a receipt of another transaction or without its logs, so
+// that it is a failure to get an answer (Transient), not an answer.
+func InvalidResponse(err error) error { return invalidResponse{err} }
 
 // Transient reports whether err is a failure to get an answer from the node,
 // such as a rate limit, a timeout, a server error, a response that isn't

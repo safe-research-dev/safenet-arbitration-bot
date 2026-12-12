@@ -106,7 +106,7 @@ func historyServiceWith(t *testing.T, listings []listing, transactions map[ethrp
 // executed returns what Find reports about an execution of tx in the onchain
 // transaction hash at block, from source.
 func executed(tx *safenet.SafeTransaction, hash ethrpc.Hash, block uint64, source Source) Execution {
-	return Execution{block, time.Time{}, hash, 0, tx.Hash(), true, big.NewInt(9), source, tx}
+	return Execution{block, time.Time{}, hash, 0, tx.Hash(), true, big.NewInt(9), source, tx, ethrpc.Log{}}
 }
 
 // checkExecutions reports the executions in got that differ from want. They are

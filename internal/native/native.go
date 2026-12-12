@@ -25,6 +25,8 @@ type Transfer struct {
 	To       ethrpc.Address
 	// Value is the amount in the native currency's smallest unit, such as wei.
 	Value *big.Int
+	// Log is the log that the event was decoded from, as the node served it.
+	Log ethrpc.Log
 }
 
 // ReceivedBy returns the transfers of the native currency to safe that its
@@ -59,6 +61,7 @@ func ReceivedBy(ctx context.Context, eth *ethrpc.Client, safe ethrpc.Address, fr
 			From:     ethrpc.Address(log.Topics[1][12:]),
 			To:       safe,
 			Value:    new(big.Int).SetBytes(log.Data),
+			Log:      log,
 		})
 	}
 	return transfers, nil
