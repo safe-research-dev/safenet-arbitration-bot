@@ -71,10 +71,10 @@ type Call struct {
 	// "batched" for a call that a MultiSend makes, and "refund" for the synthetic
 	// call that pays the largest gas refund that the transaction allows.
 	Kind string `json:"kind"`
-	// Placeholder is set for a root call that stands for the Safe transaction's own
-	// call, rather than being it: "reverting" for a call to a MultiSend that
-	// reverts whatever the state, and "empty" for one that makes no calls. It is
-	// "unexpanded" for the transaction's own call when one of its batches can't be
+	// Placeholder is set for a root call that the checks judge in place of the Safe
+	// transaction's own call: "reverting" for a call to a MultiSend that reverts
+	// whatever the state, and "empty" for one that makes no calls. It is
+	// "unexpanded" for the own call itself, when one of its batches can't be
 	// expanded, so that the calls that it makes are unknown.
 	Placeholder string            `json:"placeholder,omitempty"`
 	To          Account           `json:"to"`
@@ -107,7 +107,8 @@ var callKinds = []string{Root: "root", Batched: "batched", Refund: "refund"}
 // Contracts are identified by their address, since the contracts of § 2.1
 // versions are deterministic deployments, and only on the networks that the
 // Charter covers, which they are deployed on, and CreateCall by its code hash
-// too. An address without code isn't identified.
+// too. An address without code isn't identified, so a call to a MultiSend there
+// stays one call, as does a call to one on another network.
 func Calls(ctx context.Context, dial ethrpc.Dialer, request *safenet.Request) (*TransactionCalls, error) {
 	tx := &request.Proposal.Transaction
 	// A malformed transaction is an error before anything is read.

@@ -186,11 +186,14 @@ func TestSetModuleGuard(t *testing.T) {
 func TestClassifySettingsChange(t *testing.T) {
 	safeVersions.Clear()
 	safe := ethrpc.Address{0: 0x5a, 19: 3}
-	node := &fakeNode{accounts: map[ethrpc.Address]account{safe: proxy(safeProxy141, singletonOf("1.4.1"))}}
+	multiSend := ethrpc.MustParseAddress("0x38869bf66a61cF6bDB996A6aE40D5853Fd43B526")
+	node := &fakeNode{accounts: map[ethrpc.Address]account{
+		safe:      proxy(safeProxy141, singletonOf("1.4.1")),
+		multiSend: {code: ethrpc.Bytes{0x60, 0x80}},
+	}}
 	dial := node.dialer(t, testSafeBlock)
 
 	disableModule := solabi.Call(solabi.Selector("disableModule(address,address)"), sentinel, ethrpc.Address{19: 0x0d})
-	multiSend := ethrpc.MustParseAddress("0x38869bf66a61cF6bDB996A6aE40D5853Fd43B526")
 	batch := solabi.Call(multiSendSelector, pack(call{to: safe, value: new(big.Int), data: disableModule, operation: safenet.OperationCall}))
 	tests := []struct {
 		name string

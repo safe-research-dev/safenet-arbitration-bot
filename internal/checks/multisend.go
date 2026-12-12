@@ -49,7 +49,7 @@ var multiSendSelector = solabi.Selector("multiSend(bytes)")
 // MultiSendCallOnly at to that reverts whatever the state it runs in: a call to
 // it with no data, which reverts since the contract has no fallback.
 func revertingMultiSend(to ethrpc.Address) call {
-	return call{to: to, value: new(big.Int), data: ethrpc.Bytes{}, operation: safenet.OperationCall}
+	return call{to: to, value: new(big.Int), data: ethrpc.Bytes{}, operation: safenet.OperationCall, reverting: true}
 }
 
 // emptyMultiSend returns a placeholder for a call to the MultiSend or
@@ -155,13 +155,14 @@ const (
 // It decodes the calls that a MultiSend makes as the contract does, with
 // multisend.Decode, following the version of the contract:
 //
+//   - A call to an address where identified finds no contract is left as it
+//     is, since a call to an address without code succeeds, and a delegate call
+//     to it does nothing.
 //   - The contract has no fallback, so any call to it other than one to
 //     multiSend reverts.
 //   - MultiSend reverts unless it is delegate called. MultiSendCallOnly makes
 //     its calls itself when it is called, rather than the Safe, so they are
-//     left as a single call to it, unless the call reverts. A call to its
-//     address reverts only if identified finds the contract there, since a call
-//     to an address without code succeeds.
+//     left as a single call to it, unless the call reverts.
 //   - MultiSendCallOnly reverts on a transaction that is a delegate call.
 //   - Since 1.5.0, the zero address means the Safe itself.
 //   - It reverts if any of its calls fails, so a call that reverts makes it
@@ -193,6 +194,13 @@ func expandMultiSendCall(
 	if !ok {
 		return []call{c}, expanded, nil
 	}
+	there, err := identified(ctx, c.to)
+	if err != nil {
+		return nil, expanded, err
+	}
+	if !there {
+		return []call{c}, expanded, nil
+	}
 	if len(c.data) < 4 || [4]byte(c.data[:4]) != multiSendSelector {
 		return nil, reverts, nil
 	}
@@ -201,15 +209,6 @@ func expandMultiSendCall(
 	}
 	if c.operation != safenet.OperationCall && c.operation != safenet.OperationDelegateCall {
 		return []call{c}, expanded, nil
-	}
-	if c.operation == safenet.OperationCall {
-		there, err := identified(ctx, c.to)
-		if err != nil {
-			return nil, expanded, err
-		}
-		if !there {
-			return []call{c}, expanded, nil
-		}
 	}
 	if depth >= maxNesting {
 		return nil, unexpanded, nil
@@ -256,7 +255,9 @@ func expandMultiSendCall(
 			// A later transaction can still make the batch revert.
 			result = unexpanded
 		}
-		calls = append(calls, subCalls...)
+		if result != unexpanded {
+			calls = append(calls, subCalls...)
+		}
 	}
 	if result == unexpanded {
 		return nil, unexpanded, nil
