@@ -22,18 +22,32 @@ import (
 	"github.com/safe-research/safenet-arbitration-bot/internal/httpretry"
 )
 
-// Client sends JSON-RPC requests to a single Ethereum node over HTTP.
+// Client sends JSON-RPC requests to an Ethereum node over HTTP. A client of the
+// chain's default nodes reads from the next one when a node no longer has the
+// state that a request asks for, see MissingState.
 type Client struct {
 	chainID uint64
-	url     string
 	http    *http.Client
 	id      atomic.Uint64
+
+	// url is the node of a client of a configured node, or the first default node
+	// that answered. nodes are all the default nodes, in order, starting there, and
+	// checked and mismatched the ones that serve this chain or another, as of their
+	// chain check. lacks are the blocks that each node lacked the data of, by kind.
+	// mu guards them.
+	url        string
+	nodes      []string
+	checked    map[string]bool
+	mismatched map[string]bool
+	lacks      map[lackKey]lack
+	defaults   bool
 
 	// times are the timestamps of the blocks that the client read, by number, so
 	// that BlockTime reads each block's header once. Commands ask for the times of
 	// blocks up to a request's Safe block, which are final or nearly so, but status
 	// also for later ones, up to the latest block, so a reorganization while status
-	// runs can leave the client with a time that the block no longer has.
+	// runs can leave the client with a time that the block no longer has. mu also
+	// guards url.
 	mu    sync.Mutex
 	times map[BlockNumber]time.Time
 }
@@ -45,7 +59,9 @@ var connectTimeout = 1 * time.Second
 // NewClient returns a client for the chain with the given ID, using the node at
 // url. If url is empty, the client uses the chain's default RPC URLs (see
 // DefaultRPCs): it tries them one at a time, in order, and uses the first node
-// that answers with the expected chain ID.
+// that answers with the expected chain ID. The nodes after it are the ones that
+// the client moves to for state that the first no longer has. A node at url has
+// no others to move to.
 //
 // It checks that the node serves the expected chain (eth_chainId), since the
 // node may come from an untrusted list, and chains share contract addresses and
@@ -64,12 +80,15 @@ func NewClient(ctx context.Context, chainID uint64, url string) (*Client, error)
 		return nil, err
 	}
 	var errs []error
-	for _, url := range urls {
+	for i, url := range urls {
 		c := &Client{chainID: chainID, url: url, http: httpretry.Client}
 		checkCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 		err := c.checkChainID(checkCtx)
 		cancel()
 		if err == nil {
+			// The nodes before it come last, so that a read doesn't ask them first.
+			c.nodes, c.defaults = slices.Concat(urls[i:], urls[:i]), true
+			c.checked, c.mismatched = map[string]bool{url: true}, make(map[string]bool)
 			return c, nil
 		}
 		if ctx.Err() != nil {
@@ -83,12 +102,16 @@ func NewClient(ctx context.Context, chainID uint64, url string) (*Client, error)
 // checkChainID returns an error unless the client's node serves the client's
 // chain.
 func (c *Client) checkChainID(ctx context.Context) error {
-	var chainID Quantity
+	var chainID *Quantity
 	if err := c.RawRequest(ctx, &chainID, "eth_chainId"); err != nil {
 		return fmt.Errorf("%s: %w", c.url, err)
 	}
-	if uint64(chainID) != c.chainID {
-		return fmt.Errorf("%s: serves chain %d, want chain %d", c.url, chainID, c.chainID)
+	// A null result would read as chain 0, a mismatch that is cached for good.
+	if chainID == nil {
+		return fmt.Errorf("%s: %w", c.url, invalidResponse{errors.New("eth_chainId: null result")})
+	}
+	if uint64(*chainID) != c.chainID {
+		return fmt.Errorf("%s: %w", c.url, chainMismatch{got: uint64(*chainID), want: c.chainID})
 	}
 	return nil
 }
@@ -426,6 +449,9 @@ func Transient(err error) bool {
 	if _, ok := errors.AsType[invalidResponse](err); ok || refused(err) {
 		return true
 	}
+	if _, ok := errors.AsType[unanswered](err); ok {
+		return true
+	}
 	if _, ok := errors.AsType[*Error](err); ok {
 		return rateLimited(err) || TimedOut(err)
 	}
@@ -492,7 +518,7 @@ func (c *Client) RawRequest(ctx context.Context, result any, method string, para
 func (c *Client) retrying(ctx context.Context, retryable func(error) bool, result any, method string, params ...any) error {
 	delay := rateLimitDelay
 	for retry := 0; ; retry++ {
-		err := c.request(ctx, result, method, params...)
+		err := c.send(ctx, result, method, params...)
 		// A response with an HTTP error status is httpretry's to retry, if its status
 		// is one that httpretry retries, so that a request is sent at most 5 times.
 		if _, ok := errors.AsType[*HTTPError](err); ok || retry == rateLimitRetries || !retryable(err) {
@@ -508,7 +534,7 @@ func (c *Client) retrying(ctx context.Context, retryable func(error) bool, resul
 	}
 }
 
-func (c *Client) request(ctx context.Context, result any, method string, params ...any) error {
+func (c *Client) request(ctx context.Context, url string, result any, method string, params ...any) error {
 	if params == nil {
 		params = []any{}
 	}
@@ -518,7 +544,7 @@ func (c *Client) request(ctx context.Context, result any, method string, params 
 		return fmt.Errorf("%s: encoding request: %w", method, err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("%s: %w", method, err)
 	}
@@ -563,7 +589,7 @@ func (c *Client) request(ctx context.Context, result any, method string, params 
 		return nil
 	}
 	if err := json.Unmarshal(res.Result, result); err != nil {
-		return fmt.Errorf("%s: decoding result: %w", method, err)
+		return fmt.Errorf("%s: decoding result: %w", method, invalidResponse{err})
 	}
 	return nil
 }
