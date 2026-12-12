@@ -89,6 +89,10 @@ type historyChain struct {
 	// the Safe has code at every block if the node serves its nonce, and the node
 	// doesn't serve the code otherwise.
 	codeFrom uint64
+	// noTransactions makes the node answer that it has no onchain transaction, as a
+	// node does that has pruned it, which leaves the executions that no other
+	// source has unknown.
+	noTransactions bool
 
 	mu sync.Mutex
 	// ranges are the block ranges of the eth_getLogs requests, in order.
@@ -151,6 +155,12 @@ func (c *historyChain) serve(t *testing.T) string {
 			c.headers[uint64(number)]++
 			c.mu.Unlock()
 			res["result"] = fakeHeader(number)
+		case "eth_getTransactionByHash":
+			if !c.noTransactions {
+				res["error"] = map[string]any{"code": -32601, "message": "method not found"}
+				break
+			}
+			res["result"] = nil
 		case "eth_getCode":
 			var block ethrpc.BlockNumber
 			json.Unmarshal(req.Params[1], &block)
