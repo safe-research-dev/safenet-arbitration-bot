@@ -88,6 +88,10 @@ func TestWriteStatus(t *testing.T) {
 		CommitDeadline: status.Deadline{Block: 1207, Reached: true, Time: &commit}, RevealDeadline: status.Deadline{Block: 1213},
 		Now: status.Point{Block: 1210, Time: gnosis(1210)},
 	}
+	// The request is still being voted on, so it may yet be frozen.
+	pending := report(another.Execution)
+	pending.State = safenet.StatePending
+	pending.Timing = unanimous.Timing
 	for _, test := range []struct {
 		name   string
 		report *status.Report
@@ -144,6 +148,14 @@ func TestWriteStatus(t *testing.T) {
 				`^Status of the Safe transaction of request 0x4e0{61}1, RESOLVED_APPROVED as of Gnosis Chain block 1210$`,
 				`^Timing: after-voting$`,
 				`^  Frozen +not frozen, so no arbitration$`,
+			},
+		},
+		{
+			"not frozen yet",
+			pending,
+			[]string{
+				`^Status of the Safe transaction of request 0x4e0{61}1, PENDING as of Gnosis Chain block 1210$`,
+				`^  Frozen +not frozen as of Gnosis Chain block 1210$`,
 			},
 		},
 	} {

@@ -116,7 +116,8 @@ type Execution struct {
 	// 3.4), or nil if the chain has none.
 	Service *Service `json:"service"`
 	// Scanned is the range of blocks of the Safe's chain whose execution logs were
-	// scanned, or nil if the service settled the status.
+	// scanned, or nil if the service settled the status or the node refused the
+	// scan.
 	Scanned *executions.BlockRange `json:"scanned"`
 }
 
@@ -375,7 +376,6 @@ func (c *Checker) scan(ctx context.Context, report *Report, finder *executions.F
 		before, after = from, to+min(blocks, n.LatestBlock-to)
 		unscanned = from > 0 || after < n.LatestBlock
 	}
-	x.Scanned = &executions.BlockRange{FromBlock: before, ToBlock: after}
 	scanned, err := finder.Scan(ctx, report.Safe, ethrpc.BlockNumber(before), ethrpc.BlockNumber(after))
 	if err != nil && !refusal(err) {
 		return err
@@ -385,6 +385,7 @@ func (c *Checker) scan(ctx context.Context, report *Report, finder *executions.F
 		x.Reason = fmt.Sprintf("Scanning the Safe's execution logs in blocks %d to %d failed: %v.", before, after, err)
 		return nil
 	}
+	x.Scanned = &executions.BlockRange{FromBlock: before, ToBlock: after}
 	for _, e := range scanned.Executions {
 		if e.SafeTxHash == report.SafeTxHash {
 			if err := c.setExecution(ctx, report, Executed, SourceLogs, e); err != nil {
@@ -434,6 +435,9 @@ func (c *Checker) scan(ctx context.Context, report *Report, finder *executions.F
 		}
 		if len(outside) > 0 {
 			x.Reason += fmt.Sprintf(" An execution %s that set the nonce back isn't ruled out.", strings.Join(outside, " or "))
+		}
+		if unknown > 0 {
+			x.Reason += fmt.Sprintf(" Executions of unknown transactions in blocks %d to %d: %d, so another Safe transaction with the nonce isn't ruled out.", from, to, unknown)
 		}
 		return nil
 	}
@@ -604,8 +608,8 @@ func (c *Checker) timing(ctx context.Context, report *Report, r *safenet.Request
 		report.note("The execution is later than Gnosis Chain block %d, at %s, which the request was read at, so a deadline, freeze, or settlement after that block may have come before it, and the timing may be later than %s.",
 			t.Now.Block, t.Now.Time.Format(time.RFC3339), t.Value)
 	}
-	// On Gnosis Chain, a tie is the event's own block, in which the order of the
-	// transactions is known.
+	// On Gnosis Chain, a tie is the event's own block, and the tie rule, not the
+	// order within the block, places the execution.
 	sameBlock := func(other Point) bool { return gnosis && t.Execution.Block == other.Block }
 	switch {
 	case !at.Equal(t.Proposal.Time):

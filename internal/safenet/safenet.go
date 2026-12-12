@@ -224,6 +224,18 @@ func (s *Safenet) Request(ctx context.Context, id ethrpc.Hash) (*Request, error)
 	return q.request(ctx, id)
 }
 
+// checkProposer returns an error unless the oracle's PROPOSER is the Consensus.
+func (s *session) checkProposer(ctx context.Context, block ethrpc.BlockNumber) error {
+	proposer, err := s.callAddress(ctx, block, proposerSelector)
+	if err != nil {
+		return err
+	}
+	if proposer != s.consensus {
+		return fmt.Errorf("SentinelOracle %s has PROPOSER %s, not Consensus %s", s.oracle, proposer, s.consensus)
+	}
+	return nil
+}
+
 func (s *session) request(ctx context.Context, id ethrpc.Hash) (*Request, error) {
 	block := s.block
 	request, progress, err := s.getRequest(ctx, id, block)
@@ -234,12 +246,8 @@ func (s *session) request(ctx context.Context, id ethrpc.Hash) (*Request, error)
 	if err != nil {
 		return nil, err
 	}
-	proposer, err := s.callAddress(ctx, block, proposerSelector)
-	if err != nil {
+	if err := s.checkProposer(ctx, block); err != nil {
 		return nil, err
-	}
-	if proposer != s.consensus {
-		return nil, fmt.Errorf("SentinelOracle %s has PROPOSER %s, not Consensus %s", s.oracle, proposer, s.consensus)
 	}
 	if request.Charter, err = s.callString(ctx, block, charterENSSelector); err != nil {
 		return nil, err
@@ -281,7 +289,7 @@ func (s *session) request(ctx context.Context, id ethrpc.Hash) (*Request, error)
 // with the given ID as of the latest block, for a caller that has the rest of
 // the request, as arbot info wrote it, and needs what can have changed since.
 // It returns an error wrapping ErrRequestNotFound if the oracle has no request
-// with the ID.
+// with the ID, and an error if the oracle's PROPOSER isn't the Consensus.
 func (s *Safenet) Progress(ctx context.Context, id ethrpc.Hash) (*Progress, error) {
 	q, err := s.connect(ctx)
 	if err != nil {
@@ -289,6 +297,9 @@ func (s *Safenet) Progress(ctx context.Context, id ethrpc.Hash) (*Progress, erro
 	}
 	request, progress, err := q.getRequest(ctx, id, q.block)
 	if err != nil {
+		return nil, err
+	}
+	if err := q.checkProposer(ctx, q.block); err != nil {
 		return nil, err
 	}
 	p := &Progress{Block: uint64(q.block), State: request.State, Terms: request.Terms}

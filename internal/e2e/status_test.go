@@ -149,6 +149,17 @@ func TestStatus(t *testing.T) {
 		}
 	})
 
+	// The configured deployment isn't the request's, as when the default changed
+	// after the request file was written, so the request is read from the oracle
+	// that the file names.
+	t.Run("another configured oracle", func(t *testing.T) {
+		other := arbot.WithOracle(t, ethrpc.Address{0: 0x0c, 19: 1}, ethrpc.Address{0: 0x0c, 19: 2})
+		got := statusOf(other, firstPath)
+		if got.Request != first.ID || got.State != safenet.StateResolvedApproved {
+			t.Errorf("status: got request %s in state %s, want the first, RESOLVED_APPROVED", got.Request, got.State)
+		}
+	})
+
 	t.Run("text", func(t *testing.T) {
 		text := arbot.Run(t, "status", "-request-file", firstPath)
 		for _, want := range []string{
