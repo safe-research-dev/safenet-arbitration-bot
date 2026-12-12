@@ -50,7 +50,7 @@ func TestClassify(t *testing.T) {
 		{
 			[]string{"-json", "-request-file", request},
 			0,
-			"{\n  \"verdict\": \"insecure\",\n  \"rule\": \"R-4.0\",\n  \"description\": \"Safe on a network that the Charter doesn't cover\"\n}\n",
+			"{\n  \"verdict\": \"insecure\",\n  \"rule\": \"R-4.0\",\n  \"description\": \"Safe on a network that the Charter doesn't cover\",\n  \"passes\": []\n}\n",
 			"",
 		},
 		{[]string{"-request-file", write("unknown.json", `{"stat": "FROZEN"}`)}, 1, "", `unknown field "stat"`},
