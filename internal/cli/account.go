@@ -12,10 +12,18 @@ import (
 
 // accountReport is the JSON output of `arbot account`.
 type accountReport struct {
+	// ChainID is the chain that the account is read on: the Safe's chain, or the
+	// -chain.
 	ChainID   uint64 `json:"chainId"`
 	SafeBlock uint64 `json:"safeBlock"`
-	// Block is the block that the account is read as of, the Safe block unless
-	// -block is set.
+	// SafeChainID is the Safe's chain, whose block SafeBlock is, and ProposalBlock
+	// the last block of the -chain before the proposal time. Both are left out
+	// unless -chain names another chain than the Safe's.
+	SafeChainID   uint64 `json:"safeChainId,omitempty"`
+	ProposalBlock uint64 `json:"proposalBlock,omitempty"`
+	// Block is the block that the account is read as of: the Safe block, or with
+	// -chain, the last block of that chain before the proposal time, unless -block
+	// is set.
 	Block uint64         `json:"block"`
 	Safe  ethrpc.Address `json:"safe"`
 	checks.Account
@@ -38,7 +46,8 @@ type tokenReport struct {
 	// TotalSupply is the total supply that the token returns, in its smallest unit,
 	// or nil if it doesn't return one.
 	TotalSupply *big.Int `json:"totalSupply"`
-	// SafeBalance is the Safe's balance of the token, in its smallest unit.
+	// SafeBalance is the Safe's balance of the token, in its smallest unit: with
+	// -chain, that of the Safe's address on that chain.
 	SafeBalance *big.Int `json:"safeBalance"`
 	// Spender and SafeAllowance are the -spender address and the Safe's allowance
 	// of the token to it, in its smallest unit, which are left out without
@@ -53,7 +62,8 @@ func accountCommand(ctx context.Context, e *env, args []string) error {
 	flags := e.flagSet("account")
 	asJSON := flags.Bool("json", false, "write the account as JSON")
 	requestFile := flags.String("request-file", "", "read the Safe, its chain, and the block from the request in the JSON file at `path`, as written by arbot info -json")
-	blockFlag := flags.Uint64("block", 0, "read the account as of block `N`, which can't be after the request's Safe block (default: the Safe block)")
+	blockFlag := flags.Uint64("block", 0, "read the account as of block `N`, which can't be after the request's Safe block, or with -chain, that chain's last block before the proposal time (default: that block)")
+	chainFlag := flags.Uint64("chain", 0, "read the account on the chain with ID `N`, such as a bridge's destination, as of its last block before the proposal time (default: the Safe's chain)")
 	spenderFlag := flags.String("spender", "", "for an ERC-20 token, also show the Safe's allowance of it to this `address`")
 	flags.Usage = func() {
 		out := flags.Output()
@@ -62,6 +72,13 @@ func accountCommand(ctx context.Context, e *env, args []string) error {
 		fmt.Fprintf(out, "the earlier block -block, without anything later: its code hash and size, as arbot calls shows the\n")
 		fmt.Fprintf(out, "accounts that a Safe calls, with whether it is the Safe itself and the contract of a § 2.1 Safe\n")
 		fmt.Fprintf(out, "version that it is, if any, its balance of the native currency in wei, and its nonce.\n\n")
+		fmt.Fprintf(out, "With -chain, it reads the account on another chain, such as the destination of a bridge, as of that\n")
+		fmt.Fprintf(out, "chain's last block before the proposal time, which is onchain data as of the proposal (Charter §\n")
+		fmt.Fprintf(out, "2.8): the request's Ethereum block on Ethereum Mainnet, and otherwise the block that a search of the\n")
+		fmt.Fprintf(out, "chain's block times finds, or the earlier block -block. The Safe's address on another chain is another\n")
+		fmt.Fprintf(out, "account, so it is never \"the Safe itself\" there, and an account without code there, an externally\n")
+		fmt.Fprintf(out, "owned account, is controlled by the same key as on any other chain where it has no code. A contract\n")
+		fmt.Fprintf(out, "at the same address on two chains can have other code and other owners on each.\n\n")
 		fmt.Fprintf(out, "If the account answers balanceOf(address), and decimals() or else allowance(address,address), which\n")
 		fmt.Fprintf(out, "an ERC-721 token doesn't have, as an ERC-20 token does, it also shows the name, symbol, decimals, and\n")
 		fmt.Fprintf(out, "total supply that it returns, and the Safe's balance of it in its smallest unit, and with -spender,\n")
@@ -87,26 +104,36 @@ func accountCommand(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	if *blockFlag > safe.SafeBlock {
-		return usageError(fmt.Sprintf("-block %d is after the request's Safe block %d", *blockFlag, safe.SafeBlock))
+	chain, err := safe.chain(ctx, e, *chainFlag)
+	if err != nil {
+		return err
 	}
-	report := accountReport{ChainID: safe.ChainID, SafeBlock: safe.SafeBlock, Block: safe.SafeBlock, Safe: safe.Safe}
+	if err := checkBlock(*blockFlag, chain); err != nil {
+		return err
+	}
+	report := accountReport{ChainID: chain.ChainID, SafeBlock: safe.SafeBlock, Block: chain.Block, Safe: safe.Safe}
+	if chain.Other {
+		report.SafeChainID, report.ProposalBlock = safe.ChainID, chain.Block
+	}
 	if isSet(flags, "block") {
 		report.Block = *blockFlag
 	}
 	block := ethrpc.BlockNumber(report.Block)
+	eth := chain.eth
 
-	if report.Account, err = checks.NewCallReader(safe.eth, safe.Safe, block).Account(ctx, address); err != nil {
+	if report.Account, err = checks.NewCallReader(eth, safe.Safe, block).Account(ctx, address); err != nil {
 		return fmt.Errorf("reading the code of %s at block %d: %w", address, block, err)
 	}
-	if report.Balance, err = safe.eth.GetBalance(ctx, address, block); err != nil {
+	// The Safe's address on another chain isn't the Safe.
+	report.Self = report.Self && !chain.Other
+	if report.Balance, err = eth.GetBalance(ctx, address, block); err != nil {
 		return fmt.Errorf("reading the balance of %s at block %d: %w", address, block, err)
 	}
-	if report.Nonce, err = safe.eth.GetTransactionCount(ctx, address, block); err != nil {
+	if report.Nonce, err = eth.GetTransactionCount(ctx, address, block); err != nil {
 		return fmt.Errorf("reading the nonce of %s at block %d: %w", address, block, err)
 	}
 	if report.CodeSize > 0 {
-		token, err := erc20.Read(ctx, safe.eth, address, safe.Safe, block)
+		token, err := erc20.Read(ctx, eth, address, safe.Safe, block)
 		if err != nil {
 			return err
 		}
@@ -115,7 +142,7 @@ func accountCommand(ctx context.Context, e *env, args []string) error {
 				Name: token.Name, Symbol: token.Symbol, Decimals: token.Decimals, TotalSupply: token.TotalSupply, SafeBalance: token.Balance,
 			}
 			if spender != nil {
-				allowance, err := erc20.Allowance(ctx, safe.eth, address, safe.Safe, *spender, block)
+				allowance, err := erc20.Allowance(ctx, eth, address, safe.Safe, *spender, block)
 				if err != nil {
 					return err
 				}
@@ -163,4 +190,16 @@ func accountCommand(ctx context.Context, e *env, args []string) error {
 		}
 	}
 	return nil
+}
+
+// checkBlock returns a usage error if block, the -block flag, is after the
+// chain's last block before the proposal time.
+func checkBlock(block uint64, chain *chainRef) error {
+	if block <= chain.Block {
+		return nil
+	}
+	if chain.Other {
+		return usageError(fmt.Sprintf("-block %d is after block %d, the last block of chain %d before the proposal time", block, chain.Block, chain.ChainID))
+	}
+	return usageError(fmt.Sprintf("-block %d is after the request's Safe block %d", block, chain.Block))
 }

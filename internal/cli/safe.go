@@ -11,11 +11,16 @@ import (
 
 // safeReport is the JSON output of `arbot safe`.
 type safeReport struct {
-	Safe      ethrpc.Address `json:"safe"`
-	ChainID   uint64         `json:"chainId"`
-	SafeBlock uint64         `json:"safeBlock"`
-	// Block is the block that the settings are read as of with -block, and is left
-	// out without it, when they are read as of the Safe block.
+	Safe ethrpc.Address `json:"safe"`
+	// ChainID is the chain that the settings are read on: the Safe's chain, or the
+	// -chain.
+	ChainID   uint64 `json:"chainId"`
+	SafeBlock uint64 `json:"safeBlock"`
+	// SafeChainID is the Safe's chain, whose block SafeBlock is, and is left out
+	// unless -chain names another chain than the Safe's.
+	SafeChainID uint64 `json:"safeChainId,omitempty"`
+	// Block is the block that the settings are read as of with -block or -chain,
+	// and is left out without them, when they are read as of the Safe block.
 	Block *uint64 `json:"block,omitempty"`
 	*safesettings.Settings
 }
@@ -27,7 +32,8 @@ func safeCommand(ctx context.Context, e *env, args []string) error {
 	asJSON := flags.Bool("json", false, "write the settings as JSON")
 	requestFile := flags.String("request-file", "", "read the Safe, its chain, and the block from the request in the JSON file at `path`, as written by arbot info -json")
 	addressValue := flags.String("address", "", "show the settings of the Safe at `address` on the Safe's chain instead of the Safe's")
-	blockFlag := flags.Uint64("block", 0, "read the settings as of block `N`, which can't be after the request's Safe block (default: the Safe block)")
+	blockFlag := flags.Uint64("block", 0, "read the settings as of block `N`, which can't be after the request's Safe block, or with -chain, that chain's last block before the proposal time (default: that block)")
+	chainFlag := flags.Uint64("chain", 0, "read the settings on the chain with ID `N`, such as a bridge's destination, as of its last block before the proposal time (default: the Safe's chain)")
 	flags.Usage = func() {
 		out := flags.Output()
 		fmt.Fprintf(out, "Usage: %s safe [flags] -request-file <path>\n\n", e.progname)
@@ -42,6 +48,11 @@ func safeCommand(ctx context.Context, e *env, args []string) error {
 		fmt.Fprintf(out, "calls wouldn't identify as a Safe of a § 2.1 version, and says why: it has no code, its code isn't a\n")
 		fmt.Fprintf(out, "SafeProxy of a § 2.1 proxy version, or its singleton isn't a § 2.1 singleton. arbot account shows\n")
 		fmt.Fprintf(out, "what such an account is.\n\n")
+		fmt.Fprintf(out, "With -chain, it reads the settings of the Safe at the address, or of the Safe's address with no\n")
+		fmt.Fprintf(out, "-address, on another chain, such as the destination of a bridge, as of that chain's last block before\n")
+		fmt.Fprintf(out, "the proposal time, which is onchain data as of the proposal (Charter § 2.8): the request's Ethereum\n")
+		fmt.Fprintf(out, "block on Ethereum Mainnet, and otherwise the block that a search of the chain's block times finds, or\n")
+		fmt.Fprintf(out, "the earlier block -block. A Safe at the same address on two chains has settings of its own on each.\n\n")
 		flags.PrintDefaults()
 	}
 	if err := parse(flags, args, 0); err != nil {
@@ -55,12 +66,20 @@ func safeCommand(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	if *blockFlag > safe.SafeBlock {
-		return usageError(fmt.Sprintf("-block %d is after the request's Safe block %d", *blockFlag, safe.SafeBlock))
+	chain, err := safe.chain(ctx, e, *chainFlag)
+	if err != nil {
+		return err
+	}
+	if err := checkBlock(*blockFlag, chain); err != nil {
+		return err
 	}
 
-	report := safeReport{Safe: safe.Safe, ChainID: safe.ChainID, SafeBlock: safe.SafeBlock}
-	block := safe.SafeBlock
+	report := safeReport{Safe: safe.Safe, ChainID: chain.ChainID, SafeBlock: safe.SafeBlock}
+	block := chain.Block
+	if chain.Other {
+		report.SafeChainID = safe.ChainID
+		report.Block = &block
+	}
 	if isSet(flags, "block") {
 		block = *blockFlag
 		report.Block = &block
@@ -72,7 +91,7 @@ func safeCommand(ctx context.Context, e *env, args []string) error {
 	// Another account, or another block, is only read if it is a Safe whose storage
 	// has settings.
 	if address != nil || report.Block != nil {
-		account, err := checks.NewCallReader(safe.eth, report.Safe, ethrpc.BlockNumber(block)).Safe(ctx)
+		account, err := checks.NewCallReader(chain.eth, report.Safe, ethrpc.BlockNumber(block)).Safe(ctx)
 		if err != nil {
 			return fmt.Errorf("reading the code of %s at block %d: %w", report.Safe, block, err)
 		}
@@ -80,7 +99,7 @@ func safeCommand(ctx context.Context, e *env, args []string) error {
 			return err
 		}
 	}
-	settings, err := safesettings.Read(ctx, safe.eth, report.Safe, ethrpc.BlockNumber(block))
+	settings, err := safesettings.Read(ctx, chain.eth, report.Safe, ethrpc.BlockNumber(block))
 	if err != nil {
 		return err
 	}

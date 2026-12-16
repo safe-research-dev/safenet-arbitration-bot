@@ -136,3 +136,66 @@ func TestSafe(t *testing.T) {
 		}
 	})
 }
+
+// TestOtherChain runs `arbot safe` and `arbot account` with -chain on the
+// Gnosis Chain node, for a request of the Safe on Ethereum Mainnet: they read
+// Gnosis Chain as of its last block before the proposal, which has a Safe that
+// was set up before the proposal, but not a change of its threshold after it.
+// The Gnosis Chain node keeps the states of its recent blocks for that.
+func TestOtherChain(t *testing.T) {
+	t.Parallel()
+	n := e2e.NewTestnet(t, "--prune-history=128")
+	owner := ethrpc.Address{0: 0x0e, 19: 5}
+	destination := ethrpc.Address{0: 0x5a, 19: 0xf5}
+	n.SetBalance(owner, new(big.Int).Exp(big.NewInt(10), big.NewInt(20), nil))
+	n.SetupSafe(n.Anvil, destination, singleton130, owner)
+	r := n.Propose(nil)
+	if r.Transaction.ChainID.Uint64() != ethrpc.Mainnet {
+		t.Fatalf("Safe transaction is for chain %s, want Ethereum Mainnet", r.Transaction.ChainID)
+	}
+	n.RPC(nil, "anvil_setStorageAt", destination, ethrpc.Hash{31: 4}, ethrpc.Hash{31: 7})
+	n.MineUntil(n.Header(r.Block).Time().Add(time.Minute))
+	n.Mainnet.MineUntil(n.Header(r.Block).Time().Add(time.Minute))
+
+	arbot := n.Arbot()
+	info := arbot.Run(t, "info", "-json", r.ID.String())
+	path := filepath.Join(t.TempDir(), "request.json")
+	if err := os.WriteFile(path, info, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	safeBlock := decode[requestInfo](t, info).Proposal.SafeBlock
+	gnosisBlock := r.Block - 1
+
+	type otherSafe struct {
+		safeOutput
+		SafeChainID uint64 `json:"safeChainId"`
+	}
+	got := decode[otherSafe](t, arbot.Run(t, "safe", "-json", "-chain", "100", "-address", destination.String(), "-request-file", path))
+	if got.Safe != destination || got.ChainID != ethrpc.Gnosis || got.SafeChainID != ethrpc.Mainnet || got.SafeBlock != safeBlock ||
+		got.Block != gnosisBlock || got.Threshold.Int64() != 1 || len(got.Owners) != 1 || got.Owners[0] != owner {
+		t.Errorf("safe -chain 100: got %+v, want %s on Gnosis Chain at block %d, with owner %s and threshold 1", got, destination, gnosisBlock, owner)
+	}
+
+	type otherAccount struct {
+		ChainID       uint64 `json:"chainId"`
+		SafeChainID   uint64 `json:"safeChainId"`
+		ProposalBlock uint64 `json:"proposalBlock"`
+		Block         uint64 `json:"block"`
+		CodeSize      int    `json:"codeSize"`
+		Self          bool   `json:"self"`
+		Nonce         uint64 `json:"nonce"`
+	}
+	// The owner sent the setup transaction from its key on Gnosis Chain.
+	a := decode[otherAccount](t, arbot.Run(t, "account", "-json", "-chain", "100", "-request-file", path, owner.String()))
+	if a.ChainID != ethrpc.Gnosis || a.SafeChainID != ethrpc.Mainnet || a.ProposalBlock != gnosisBlock || a.Block != gnosisBlock || a.CodeSize != 0 || a.Nonce != 1 {
+		t.Errorf("account -chain 100 of the owner: got %+v, want an account without code and nonce 1 at block %d", a, gnosisBlock)
+	}
+	// The Safe's address on Gnosis Chain isn't the Safe of the request.
+	a = decode[otherAccount](t, arbot.Run(t, "account", "-json", "-chain", "100", "-request-file", path, r.Transaction.Safe.String()))
+	if a.Self || a.CodeSize == 0 {
+		t.Errorf("account -chain 100 of the Safe's address: got %+v, want a contract that isn't the Safe itself", a)
+	}
+	if stderr := arbot.Fail(t, 2, "account", "-chain", "100", "-block", fmt.Sprint(gnosisBlock+1), "-request-file", path, owner.String()); !strings.Contains(string(stderr), "the last block of chain 100 before the proposal time") {
+		t.Errorf("account -chain 100 -block after the proposal: got %q, want a usage error", stderr)
+	}
+}
