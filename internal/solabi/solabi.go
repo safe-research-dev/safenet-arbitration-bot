@@ -51,10 +51,19 @@ type Tuple []any
 //
 // It panics for other types, and for *big.Ints that aren't uint256s.
 func Encode(values ...any) []byte {
+	// A static tuple takes as many words of the head as it has values.
+	headSize := 0
+	for _, value := range values {
+		if isDynamic(value) {
+			headSize += 32
+		} else {
+			headSize += len(encode(value))
+		}
+	}
 	var head, tail []byte
 	for _, value := range values {
 		if isDynamic(value) {
-			offset := Uint64(uint64(32*len(values) + len(tail)))
+			offset := Uint64(uint64(headSize + len(tail)))
 			head = append(head, offset[:]...)
 			tail = append(tail, encode(value)...)
 		} else {

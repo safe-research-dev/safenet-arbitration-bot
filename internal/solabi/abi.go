@@ -23,6 +23,9 @@ type ABIEntry struct {
 
 // ABIParam is a parameter of an ABIEntry.
 type ABIParam struct {
+	// Name is the parameter's name in the source, or empty if it has none. It is a
+	// string from the ABI, which anyone who verified the contract wrote.
+	Name string `json:"name"`
 	// Type is the parameter's canonical type, such as "uint256" or "address[]",
 	// where a tuple is "tuple", with array suffixes if it is an array of tuples.
 	Type string `json:"type"`
