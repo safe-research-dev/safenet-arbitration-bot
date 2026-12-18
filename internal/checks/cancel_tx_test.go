@@ -48,10 +48,13 @@ func TestCancellation(t *testing.T) {
 func TestClassifyCancellation(t *testing.T) {
 	safeVersions.Clear()
 	safe := ethrpc.Address{0: 0x5a, 19: 4}
-	node := &fakeNode{accounts: map[ethrpc.Address]account{safe: proxy(safeProxy130, singletonOf("1.3.0"))}}
+	multiSend := ethrpc.MustParseAddress("0x38869bf66a61cF6bDB996A6aE40D5853Fd43B526")
+	node := &fakeNode{accounts: map[ethrpc.Address]account{
+		safe:      proxy(safeProxy130, singletonOf("1.3.0")),
+		multiSend: {code: ethrpc.Bytes{0x60, 0x80}},
+	}}
 	dial := node.dialer(t, testSafeBlock)
 
-	multiSend := ethrpc.MustParseAddress("0x38869bf66a61cF6bDB996A6aE40D5853Fd43B526")
 	batch := func(to ...ethrpc.Address) safenet.SafeTransaction {
 		var calls []call
 		for _, to := range to {
