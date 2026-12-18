@@ -67,6 +67,7 @@ var (
 	historySafe  = ethrpc.MustParseAddress("0x5afE000000000000000000000000000000000001")
 	historyAlice = ethrpc.MustParseAddress("0xa11ce00000000000000000000000000000000003")
 	historyBob   = ethrpc.MustParseAddress("0xb0b0000000000000000000000000000000000004")
+	historyCarol = ethrpc.Address{0: 0xca, 19: 5}
 	historyToken = ethrpc.MustParseAddress("0x7000000000000000000000000000000000000001")
 
 	erc20Transfer = solabi.Event("Transfer(address,address,uint256)")
@@ -93,6 +94,12 @@ type historyChain struct {
 	// node does that has pruned it, which leaves the executions that no other
 	// source has unknown.
 	noTransactions bool
+	// receipts are the receipts of the transactions that the node serves, by hash.
+	// It adds the logs in logs that are of the transaction to them, and serves any
+	// other transaction as one in the block of its logs, or block 1, that has them.
+	receipts map[ethrpc.Hash]ethrpc.Receipt
+	// exactReceipts serves the receipts as they are, without those logs.
+	exactReceipts bool
 
 	mu sync.Mutex
 	// ranges are the block ranges of the eth_getLogs requests, in order.
@@ -161,6 +168,29 @@ func (c *historyChain) serve(t *testing.T) string {
 				break
 			}
 			res["result"] = nil
+		case "eth_getTransactionReceipt":
+			var hash ethrpc.Hash
+			json.Unmarshal(req.Params[0], &hash)
+			receipt, ok := c.receipts[hash]
+			if !ok {
+				receipt = ethrpc.Receipt{TransactionHash: hash, BlockNumber: 1, Status: 1, From: historyBob, To: &historyAlice}
+				for _, log := range c.logs {
+					if log.TransactionHash == hash {
+						receipt.BlockNumber = log.BlockNumber
+						break
+					}
+				}
+			}
+			// A receipt without logs, which has a nil slice, is served without them.
+			if !c.exactReceipts && (receipt.Logs != nil || !ok) {
+				receipt.Logs = append([]ethrpc.Log{}, receipt.Logs...)
+				for _, log := range c.logs {
+					if log.TransactionHash == hash && !slices.ContainsFunc(receipt.Logs, func(l ethrpc.Log) bool { return l.LogIndex == log.LogIndex }) {
+						receipt.Logs = append(receipt.Logs, log)
+					}
+				}
+			}
+			res["result"] = receipt
 		case "eth_getCode":
 			var block ethrpc.BlockNumber
 			json.Unmarshal(req.Params[1], &block)
@@ -233,6 +263,9 @@ type historyService struct {
 	transfers    []map[string]any
 	failing      bool
 	unknown      bool
+	// creation is the hash of the transaction that created the Safe, if the service
+	// has it.
+	creation *ethrpc.Hash
 
 	mu      sync.Mutex
 	queries []url.Values
@@ -265,6 +298,9 @@ func (s *historyService) serve(t *testing.T) string {
 		switch {
 		case endpoint == "" && known:
 			json.NewEncoder(w).Encode(map[string]any{"address": historySafe})
+			return
+		case endpoint == "creation/" && known && s.creation != nil:
+			json.NewEncoder(w).Encode(map[string]any{"transactionHash": s.creation})
 			return
 		case endpoint == "transfers/" && known:
 			q := r.URL.Query()
