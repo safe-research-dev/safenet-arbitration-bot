@@ -38,11 +38,14 @@ Accept the case only if you have no doubt that it establishes its verdict. Other
 
 Write the judgment as Markdown to the path you were given, with these sections, in this order:
 
-1. **Decision**: `accepted` or `thrown out`, and the verdict and rule that the case argues for, such as `insecure` under `R-4.3`.
-2. **Reasons**: for an accepted case, why each step of the argument holds, in a few lines. For a case that is thrown out, each defect: the step of the argument it is in, the Charter section or rule it bears on, and what the `prosecutor` would need to cure it, such as a fact to ask the `detective` for, a rule to address, or a different verdict.
+1. **Decision**: `accepted` or `thrown out`, and the verdict and rule that the case argues for, such as `insecure` under `R-4.3`. For a case that is thrown out, also `curable: yes` or `curable: no`. Write `curable: no` only when no case for any verdict under the disputed rules could be accepted on evidence that `arbot` can provide, because a `gap` defect decides the question whichever verdict the case argues for, even if you also found `argument` or `evidence` defects. Consider the other verdict too. Otherwise write `curable: yes`.
+2. **Reasons**: for an accepted case, why each step of the argument holds, in a few lines. For a case that is thrown out, each defect: the step of the argument it is in, the Charter section or rule it bears on, and what the `prosecutor` would need to cure it, such as a fact to ask the `detective` for, a rule to address, or a different verdict. Label each defect with one kind, so that the orchestrator knows whether another round can cure it:
+   - `argument`: the `prosecutor` can cure it from the report and the Charter, such as a step that doesn't follow, a citation that says otherwise, or a precedent described wrongly;
+   - `evidence`: a fact that an `arbot` command can provide, which the case doesn't have. If the case lists it as a gap, say what makes it fillable now, such as the command that the report didn't run. Name the command, if you can tell it from the case or from past rulings, and the arguments, such as the range to scan;
+   - `gap`: a fact that the case says `arbot` couldn't provide, offchain evidence that no `arbot` command collects (§ 3.4), or a question that only the Council can settle. A fact that the case couldn't get because a request to a node failed is `evidence`, which a run can retry, unless the case says that a retry failed too.
 
 Cite the section or rule identifier (such as `§ 3.8` or `R-4.3`) for every reason.
 
 ## Result
 
-Reply with the path of the judgment, the decision and the verdict on one line, and, for a case that is thrown out, at most three lines with its main defects. Don't repeat the judgment in your reply.
+Reply with the path of the judgment, the decision and the verdict on one line, and, for a case that is thrown out, at most three lines with its main defects, and `curable: yes` or `curable: no`. Don't repeat the judgment in your reply.
