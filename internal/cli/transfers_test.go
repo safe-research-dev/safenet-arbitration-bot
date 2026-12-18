@@ -85,7 +85,9 @@ type historyChain struct {
 	// headers it fails to serve so.
 	failingBlocks  []uint64
 	failingHeaders []uint64
-	// codeFrom is the first block at which the Safe has code, if set.
+	// codeFrom is the first block at which the Safe has code, if set. Without it,
+	// the Safe has code at every block if the node serves its nonce, and the node
+	// doesn't serve the code otherwise.
 	codeFrom uint64
 
 	mu sync.Mutex
@@ -153,13 +155,24 @@ func (c *historyChain) serve(t *testing.T) string {
 			var block ethrpc.BlockNumber
 			json.Unmarshal(req.Params[1], &block)
 			switch {
-			case c.codeFrom == 0:
+			case c.codeFrom == 0 && c.nonce == nil:
 				res["error"] = map[string]any{"code": -32601, "message": "method not found"}
 			case uint64(block) < c.codeFrom:
 				res["result"] = "0x"
 			default:
 				res["result"] = "0x6080"
 			}
+		case "eth_getStorageAt":
+			// The Safe's singleton is the official one of Safe 1.3.0, if the node serves
+			// the nonce.
+			if c.nonce == nil {
+				res["error"] = map[string]any{"code": -32601, "message": "method not found"}
+				break
+			}
+			singleton := ethrpc.MustParseAddress("0xd9Db270c1B5E3Bd161E8c8503c55cEABeE709552")
+			var slot ethrpc.Hash
+			copy(slot[12:], singleton[:])
+			res["result"] = slot
 		case "eth_call":
 			var call ethrpc.CallRequest
 			var block ethrpc.BlockNumber

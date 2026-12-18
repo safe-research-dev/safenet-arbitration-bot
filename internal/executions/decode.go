@@ -336,7 +336,7 @@ func (d *decoder) byHash(i int, inputs []ethrpc.Bytes, nonces []*big.Int) map[et
 			// The fields are ABI words, so they can be hashed before matches checks them. A
 			// Safe before 1.3.0 logs the hash in a domain without the chain ID.
 			hash := tx.Hash()
-			if !logged[hash] {
+			if !logged[hash] || txs[hash] != nil {
 				hash = tx.LegacyHash()
 			}
 			if logged[hash] && txs[hash] == nil && matches(&tx, hash) {
