@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"text/tabwriter"
 	"time"
 
 	"github.com/safe-research/safenet-arbitration-bot/internal/ethrpc"
+	"github.com/safe-research/safenet-arbitration-bot/internal/safenet"
 	"github.com/safe-research/safenet-arbitration-bot/internal/status"
 )
 
@@ -44,7 +46,8 @@ func statusCommand(ctx context.Context, e *env, args []string) error {
 		fmt.Fprintf(out, "           execution of the transaction\n\n")
 		fmt.Fprintf(out, "A delegate call or a module can set the Safe's nonce back, so the nonce alone never shows that the\n")
 		fmt.Fprintf(out, "transaction wasn't executed, and an execution before or after the blocks scanned that set it back\n")
-		fmt.Fprintf(out, "isn't ruled out. Another transaction only counts if a source decoded it with the nonce, which its hash\n")
+		fmt.Fprintf(out, "isn't ruled out, nor, if the reason says so, another transaction with the nonce among the unknown\n")
+		fmt.Fprintf(out, "ones in the scan. Another transaction only counts if a source decoded it with the nonce, which its hash\n")
 		fmt.Fprintf(out, "proves. The status is unknown if none of the sources settles it, such as for a scan, or a request to\n")
 		fmt.Fprintf(out, "decode another transaction, that the node refuses with a JSON-RPC error, as over its range limit, or a\n")
 		fmt.Fprintf(out, "nonce that the Safe passed without such an execution in the blocks scanned, as for an unknown\n")
@@ -55,12 +58,13 @@ func statusCommand(ctx context.Context, e *env, args []string) error {
 		fmt.Fprintf(out, "without it. A request to the node or the service that gets no answer, such as for a rate limit, or a\n")
 		fmt.Fprintf(out, "scan whose result isn't logs, such as null or a log without its block number, fails the command.\n\n")
 		fmt.Fprintf(out, "The execution has the time of its block. The request's state, deadlines, freeze, and arbitration are\n")
-		fmt.Fprintf(out, "read again from the oracle as of the latest Gnosis Chain block, after the Safe's chain, and the\n")
-		fmt.Fprintf(out, "command fails if the oracle's deadlines aren't the request file's, or if the execution's block and\n")
-		fmt.Fprintf(out, "time contradict the Safe block, the last block before the proposal's time. The timing places the\n")
-		fmt.Fprintf(out, "execution, of the transaction or of the other one, in the request's timeline, by the timestamps of the\n")
-		fmt.Fprintf(out, "blocks, of the Safe's chain for the execution and of Gnosis Chain for the rest, as the first of these\n")
-		fmt.Fprintf(out, "that applies:\n\n")
+		fmt.Fprintf(out, "read again as of the latest Gnosis Chain block, after the Safe's chain, from the oracle and Consensus\n")
+		fmt.Fprintf(out, "that the request file names, each falling back to the configured one if the file doesn't name it, and\n")
+		fmt.Fprintf(out, "the command fails if the oracle's PROPOSER isn't that Consensus, if the oracle's deadlines aren't the\n")
+		fmt.Fprintf(out, "request file's, or if the execution's block and time contradict the Safe block, the last block before\n")
+		fmt.Fprintf(out, "the proposal's time. The timing places the execution, of the transaction or of the other one, in the\n")
+		fmt.Fprintf(out, "request's timeline, by the timestamps of the blocks, of the Safe's chain for the execution and of Gnosis\n")
+		fmt.Fprintf(out, "Chain for the rest, as the first of these that applies:\n\n")
 		fmt.Fprintf(out, "  before-proposal   its block's time is before the proposal's, so it is in or before the Safe block\n")
 		fmt.Fprintf(out, "  after-resolution  after the block that settled the arbitration, by a ruling or not\n")
 		fmt.Fprintf(out, "  after-freeze      after the block that froze the request\n")
@@ -97,6 +101,14 @@ func statusCommand(ctx context.Context, e *env, args []string) error {
 			return fmt.Errorf("connecting to Gnosis Chain: %w", err)
 		}
 	}
+	// The request's progress and the execution's block time are read from the same
+	// Gnosis Chain client, so that they can't come from two endpoints.
+	progress := func(ctx context.Context, chainID uint64) (*ethrpc.Client, error) {
+		if chainID == ethrpc.Gnosis {
+			return gnosis, nil
+		}
+		return dial(ctx, chainID)
+	}
 
 	checker := &status.Checker{
 		Gnosis:  gnosis,
@@ -105,7 +117,12 @@ func statusCommand(ctx context.Context, e *env, args []string) error {
 		Blocks:  *blocks,
 		Warn:    func(err error) { fmt.Fprintf(e.stderr, "%s: warning: %v\n", e.progname, err) },
 	}
-	report, err := checker.Check(ctx, ref.request, openSafenet(e.cfg, dial).Progress)
+	// The request is read from the deployment that its file names, which can differ
+	// from the configured one if the default changed since the file was written.
+	cfg := e.cfg
+	cfg.Oracle = cmp.Or(ref.request.Oracle, cfg.Oracle)
+	cfg.Consensus = cmp.Or(ref.request.Proposal.Consensus, cfg.Consensus)
+	report, err := checker.Check(ctx, ref.request, openSafenet(cfg, progress).Progress)
 	if err != nil {
 		return err
 	}
@@ -185,6 +202,8 @@ func writeStatus(e *env, r *status.Report) error {
 		}
 		if f := t.Frozen; f != nil {
 			fmt.Fprintf(w, "  Frozen\tGnosis Chain block %d\t%s\n", f.Block, f.Time.Format(time.RFC3339))
+		} else if r.State == safenet.StatePending {
+			fmt.Fprintf(w, "  Frozen\tnot frozen as of Gnosis Chain block %d\n", r.StateBlock)
 		} else {
 			fmt.Fprintf(w, "  Frozen\tnot frozen, so no arbitration\n")
 		}
