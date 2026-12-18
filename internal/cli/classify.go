@@ -23,6 +23,9 @@ func classify(ctx context.Context, e *env, args []string) error {
 		fmt.Fprintf(flags.Output(), "       %s classify [flags] -list\n\n", e.progname)
 		fmt.Fprintf(flags.Output(), "Classifies a Safenet request with the deterministic checks of the Charter's rules, as one of:\n\n")
 		fmt.Fprintf(flags.Output(), "  unclassified\n  secure\n  insecure  <rule>  <description>\n\n")
+		fmt.Fprintf(flags.Output(), "followed by a line \"passes  <rule>  <description>\" for each rule that the transaction passes,\n")
+		fmt.Fprintf(flags.Output(), "which is only R-4.0, the network and Safe that the Charter covers. A pass is a fact about one rule,\n")
+		fmt.Fprintf(flags.Output(), "not a verdict. With -json, they are the \"passes\" array.\n\n")
 		flags.PrintDefaults()
 	}
 	if err := parse(flags, args, -1); err != nil {
@@ -57,7 +60,7 @@ func classify(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	c, err := checks.Classify(ctx, dial, request)
+	c, err := checks.Analyze(ctx, dial, request)
 	if err != nil {
 		return err
 	}
