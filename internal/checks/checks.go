@@ -102,6 +102,7 @@ var checks = []check{
 	setGuardCheck,
 	setFallbackHandlerCheck,
 	setModuleGuardCheck,
+	maxApprovalCheck,
 	emptyMultiSendCheck,
 	invalidMultiSendCheck,
 	allowedDisableModuleCheck,
