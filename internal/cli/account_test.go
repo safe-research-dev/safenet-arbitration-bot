@@ -43,11 +43,13 @@ type stateAccount struct {
 	calls map[string]ethrpc.Bytes
 }
 
-// stateNode is a fake node for Ethereum Mainnet with the accounts of each
-// block, which fails every request but eth_chainId with HTTP status 500 if
-// overloaded, as an overloaded node does, or only the requests of the method or
-// eth_call selector failing.
+// stateNode is a fake node for Ethereum Mainnet, or another chain, with the
+// accounts of each block, which fails every request but eth_chainId with HTTP
+// status 500 if overloaded, as an overloaded node does, or only the requests of
+// the method or eth_call selector failing.
 type stateNode struct {
+	// chainID is the chain that the node serves, Ethereum Mainnet if it is zero.
+	chainID    uint64
 	blocks     map[uint64]map[ethrpc.Address]stateAccount
 	overloaded bool
 	failing    string
@@ -64,7 +66,7 @@ func (n *stateNode) serve(t *testing.T) string {
 		json.NewDecoder(r.Body).Decode(&req)
 		res := map[string]any{"jsonrpc": "2.0", "id": req.ID}
 		if req.Method == "eth_chainId" {
-			res["result"] = "0x1"
+			res["result"] = ethrpc.Quantity(max(n.chainID, 1))
 			json.NewEncoder(w).Encode(res)
 			return
 		}

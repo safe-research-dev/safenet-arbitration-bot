@@ -54,10 +54,13 @@ var singleton = ethrpc.MustParseAddress("0xd9Db270c1B5E3Bd161E8c8503c55cEABeE709
 // funds the sponsor, the sentinels, and the arbitrator. It also starts an
 // Ethereum Mainnet node, whose genesis block is an hour earlier. Both have the
 // Safe. It skips the test if anvil isn't installed, or in short mode.
-func NewTestnet(tb testing.TB) *Testnet {
+//
+// The Gnosis Chain node gets gnosisArgs as anvil's own args, such as
+// --prune-history=N to keep the states of its last N blocks.
+func NewTestnet(tb testing.TB, gnosisArgs ...string) *Testnet {
 	tb.Helper()
 	mainnet := StartAnvil(tb, ethrpc.Mainnet, "--prune-history=128", "--timestamp", fmt.Sprint(time.Now().Add(-time.Hour).Unix()))
-	node := StartAnvil(tb, ethrpc.Gnosis)
+	node := StartAnvil(tb, ethrpc.Gnosis, gnosisArgs...)
 	a := LoadArtifacts(tb)
 	node.Install(a)
 	var slot0 ethrpc.Hash
