@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/safe-research/safenet-arbitration-bot/internal/cli"
+	"github.com/safe-research/safenet-arbitration-bot/internal/ethrpc"
 )
 
 // Arbot runs arbot in the test's process, configured to read chains from nodes.
@@ -60,6 +61,24 @@ func newArbot(tb testing.TB, gateway, sourcify string, nodes ...*Anvil) *Arbot {
 // Transaction Service at the base URL url for the chain with the ID chainID.
 func (a *Arbot) WithTxService(tb testing.TB, chainID uint64, url string) *Arbot {
 	tb.Helper()
+	return a.with(tb, func(config map[string]any) {
+		config["txServices"].(map[string]any)[strconv.FormatUint(chainID, 10)] = url
+	})
+}
+
+// WithOracle returns an Arbot configured like a, but with the SentinelOracle at
+// oracle and the Consensus at consensus as the deployment to read.
+func (a *Arbot) WithOracle(tb testing.TB, oracle, consensus ethrpc.Address) *Arbot {
+	tb.Helper()
+	return a.with(tb, func(config map[string]any) {
+		config["oracle"], config["consensus"] = oracle, consensus
+	})
+}
+
+// with returns an Arbot configured like a, with its configuration changed by
+// modify.
+func (a *Arbot) with(tb testing.TB, modify func(config map[string]any)) *Arbot {
+	tb.Helper()
 	data, err := os.ReadFile(a.config)
 	if err != nil {
 		tb.Fatal(err)
@@ -68,7 +87,7 @@ func (a *Arbot) WithTxService(tb testing.TB, chainID uint64, url string) *Arbot 
 	if err := json.Unmarshal(data, &config); err != nil {
 		tb.Fatal(err)
 	}
-	config["txServices"].(map[string]any)[strconv.FormatUint(chainID, 10)] = url
+	modify(config)
 	if data, err = json.Marshal(config); err != nil {
 		tb.Fatal(err)
 	}
