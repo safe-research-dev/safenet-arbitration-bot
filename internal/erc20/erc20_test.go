@@ -127,10 +127,11 @@ func TestTransfersFrom(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TransfersFrom: %v", err)
 	}
+	checkLogs(t, got)
 	want := []Transfer{
-		{100, ethrpc.Hash{0: 100}, 0, tokenA, safe, alice, big.NewInt(10)},
-		{102, ethrpc.Hash{0: 102, 31: 3}, 3, tokenB, safe, bob, big.NewInt(30)},
-		{104, ethrpc.Hash{0: 104, 31: 2}, 2, tokenA, safe, alice, big.NewInt(50)},
+		{100, ethrpc.Hash{0: 100}, 0, tokenA, safe, alice, big.NewInt(10), ethrpc.Log{}},
+		{102, ethrpc.Hash{0: 102, 31: 3}, 3, tokenB, safe, bob, big.NewInt(30), ethrpc.Log{}},
+		{104, ethrpc.Hash{0: 104, 31: 2}, 2, tokenA, safe, alice, big.NewInt(50), ethrpc.Log{}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("TransfersFrom: got %+v, want %+v", got, want)
@@ -143,6 +144,7 @@ func TestTransfersFrom(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TransfersFrom to alice: %v", err)
 	}
+	checkLogs(t, got)
 	if want := []Transfer{want[0], want[2]}; !reflect.DeepEqual(got, want) {
 		t.Errorf("TransfersFrom to alice: got %+v, want %+v", got, want)
 	}
@@ -168,10 +170,11 @@ func TestTransfersTo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TransfersTo: %v", err)
 	}
+	checkLogs(t, got)
 	want := []Transfer{
-		{100, ethrpc.Hash{0: 100}, 0, tokenA, alice, safe, big.NewInt(10)},
-		{102, ethrpc.Hash{0: 102, 31: 3}, 3, tokenB, bob, safe, big.NewInt(30)},
-		{104, ethrpc.Hash{0: 104, 31: 2}, 2, tokenB, alice, safe, big.NewInt(50)},
+		{100, ethrpc.Hash{0: 100}, 0, tokenA, alice, safe, big.NewInt(10), ethrpc.Log{}},
+		{102, ethrpc.Hash{0: 102, 31: 3}, 3, tokenB, bob, safe, big.NewInt(30), ethrpc.Log{}},
+		{104, ethrpc.Hash{0: 104, 31: 2}, 2, tokenB, alice, safe, big.NewInt(50), ethrpc.Log{}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("TransfersTo: got %+v, want %+v", got, want)
@@ -185,6 +188,7 @@ func TestTransfersTo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TransfersTo from alice: %v", err)
 	}
+	checkLogs(t, got)
 	if want := []Transfer{want[0], want[2]}; !reflect.DeepEqual(got, want) {
 		t.Errorf("TransfersTo from alice: got %+v, want %+v", got, want)
 	}
@@ -199,5 +203,18 @@ func TestTransfersFromWithoutTransfers(t *testing.T) {
 	// It is an empty list rather than nil, so that JSON output has an array.
 	if got == nil || len(got) != 0 {
 		t.Errorf("TransfersFrom: got %#v, want an empty list", got)
+	}
+}
+
+// checkLogs checks that each transfer has the log that it was decoded from, as
+// the node served it, and clears it for comparison.
+func checkLogs(t *testing.T, got []Transfer) {
+	t.Helper()
+	for i := range got {
+		l := got[i].Log
+		if l.Address != got[i].Token || l.TransactionHash != got[i].TxHash || uint64(l.LogIndex) != got[i].LogIndex || len(l.Topics) != 3 || len(l.Data) != 32 {
+			t.Errorf("transfer %d: got the log %+v, want the one that it was decoded from", i, l)
+		}
+		got[i].Log = ethrpc.Log{}
 	}
 }
