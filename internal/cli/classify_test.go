@@ -56,7 +56,7 @@ func TestClassify(t *testing.T) {
 		{[]string{"-request-file", write("unknown.json", `{"stat": "FROZEN"}`)}, 1, "", `unknown field "stat"`},
 		{[]string{"-request-file", write("state.json", `{"state": "frozen"}`)}, 1, "", `unknown value "frozen"`},
 		{[]string{"-request-file", write("null.json", `null`)}, 1, "", "no request"},
-		{[]string{"-request-file", write("incomplete.json", `{"state": "FROZEN"}`)}, 1, "", "safe transaction has no chainId"},
+		{[]string{"-request-file", write("incomplete.json", `{"state": "FROZEN", "proposal": {"safeBlock": 1}}`)}, 1, "", "safe transaction has no chainId"},
 		{
 			[]string{"-request-file", write("no-block.json", `{"proposal": {"transaction": {"chainId": 10, "value": 0, "safeTxGas": 0, "baseGas": 0, "gasPrice": 0}}}`)},
 			1,

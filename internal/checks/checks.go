@@ -141,10 +141,6 @@ func Classify(ctx context.Context, dial ethrpc.Dialer, request *safenet.Request)
 // request read from a file can lack, rather than read the genesis state.
 func classify(ctx context.Context, checks []check, dial ethrpc.Dialer, request *safenet.Request) (Classification, error) {
 	transaction := &request.Proposal.Transaction
-	// A malformed transaction is an error before anything is read.
-	if err := checkAmounts(transaction); err != nil {
-		return Classification{}, err
-	}
 	if request.Proposal.SafeBlock == 0 {
 		return Classification{}, errors.New("proposal has no safeBlock")
 	}

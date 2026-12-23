@@ -113,6 +113,8 @@ func executionsCommand(ctx context.Context, e *env, args []string) error {
 		fmt.Fprintf(out, "of a request's transaction, with the accounts that they are to as of the request's Safe block: delegate\n")
 		fmt.Fprintf(out, "calls to MultiSend contracts decoded into their calls, and each call's data decoded as a well-known\n")
 		fmt.Fprintf(out, "function, if it is one, such as an ERC-20 transfer, or a Safe's execTransaction and the call it makes.\n")
+		fmt.Fprintf(out, "The contracts are identified as of the Safe block too, so an execution from before a § 2.1 contract\n")
+		fmt.Fprintf(out, "was deployed at its address can show a \"reverting\" placeholder.\n")
 		fmt.Fprintf(out, "The refund call is the largest refund that a transaction allows, and the payment is what it paid. The\n")
 		fmt.Fprintf(out, "calls of a failed execution had no effect. The text output lists each transaction's calls in a table\n")
 		fmt.Fprintf(out, "of its own, with their functions. With -json, a call to a CreateCall of a § 2.1 version has the\n")
