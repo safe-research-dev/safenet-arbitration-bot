@@ -128,6 +128,14 @@ The case's Weaknesses, the gaps in the `detective` report that bear on the verdi
 
 - {{weakness or gap}}
 
+## Open Questions for the Council
+
+<!--
+Only for a case that wasn't accepted: each defect of the last judgment that the `judge` labeled `gap`, with the rule or section it bears on. Otherwise write "None".
+-->
+
+- {{question}}
+
 ## Recusals
 
 {{For the Council to complete (§ 5.2).}}
