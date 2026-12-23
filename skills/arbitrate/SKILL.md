@@ -55,7 +55,7 @@ Run the sub-agents in this loop. Each one replies with the path it wrote and a s
 
 Give every sub-agent in the loop the path of `disputed-rules.md`, and tell it to consider only the disputed rules.
 
-1. **Collect the evidence** with the `detective`. Give it the paths of `request.json`, `disputed-rules.md`, `charter-summary.md`, and `charter.md`, and of `evidence.md` to write.
+1. **Collect the evidence** with the `detective`. Give it the paths of `request.json`, `disputed-rules.md`, `charter-summary.md`, and `charter.md`, of `calls.json`, of the playbooks of the disputed rules (see [Playbooks](#playbooks)), and of `evidence.md` to write.
 2. **Build the case** with the `prosecutor`, as its run `<n>`. Give it the paths of `evidence.md`, `request.json`, `disputed-rules.md`, `charter-summary.md`, and `charter.md`, of `case-<n>.md` and `evidence-requests-<n>.md` to write, and, if the last case was thrown out or had findings, of its judgment or findings.
    - If it asks for more evidence, run the `detective` again with the path of `evidence-requests-<n>.md`, which adds what it finds to `evidence.md`, and run the `prosecutor` again, as run `<n+1>`, with the same judgment or findings. After three evidence rounds in a row, tell the `prosecutor` that there will be no more evidence.
 3. **Check the evidence** with `oversight`. Give it the paths of `evidence.md`, `request.json`, `disputed-rules.md`, and `case-<n>.md`, and of `oversight-<n>.md` to write. If its result is `problems found`:
@@ -67,6 +67,19 @@ Give every sub-agent in the loop the path of `disputed-rules.md`, and tell it to
 4. **Judge the case** with the `judge`. Give it the paths of `case-<n>.md`, `disputed-rules.md`, and `charter.md`, and of `judgment-<n>.md` to write. If its decision is `accepted`, the case is the verdict. If it is `thrown out`, run the `prosecutor` with the path of `judgment-<n>.md`, as in step 2, and continue from there.
 
 Allow at most three judgments, and three `oversight` checks in a row that find problems. If no case is accepted by then, report the last case that you have, with its judgment or findings, as not accepted.
+
+## Playbooks
+
+Each disputed rule has a playbook next to this file, which tells the `detective` which `arbot` commands to run. Give it the file of each disputed rule, once:
+
+| Disputed rules      | Playbook                                       |
+| ------------------- | ---------------------------------------------- |
+| R-4.0, R-4.1, R-4.2 | `skills/arbitrate/evidence-part-a.md`          |
+| R-4.3               | `skills/arbitrate/evidence-value-recipient.md` |
+| R-4.4, R-4.5        | `skills/arbitrate/evidence-approval.md`        |
+| R-4.6               | `skills/arbitrate/evidence-target-risk.md`     |
+
+A disputed rule without a playbook gets none. Add a playbook, in the same style, when the Charter gains a rule that needs evidence.
 
 ## Report
 
