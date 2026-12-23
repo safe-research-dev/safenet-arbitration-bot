@@ -17,7 +17,7 @@ Run these steps after the steps that every case runs (see `agents/detective.md`)
 5. **The Safe's history with the targets**: `arbot executions -all -calls -json -request-file <path>`, and for an earlier transaction whose logs matter, such as one that created a target, `arbot events -json -request-file <path> <txHash>`.
    - Shows: earlier executions that call the same targets or pass the same addresses, by nonce, with the same functions, and whether the Safe created a target in an earlier transaction (`creates`, and the creation events). A target created in an earlier transaction that the Safe executed is a fact for § 2.4. A target created in the same batch has no such history.
    - Can't show: other accounts' use of the targets. Any contract can log a well-known event, so the emitter matters.
-6. **Token flows**, if the case turns on what moved between the Safe and a target: `arbot transfers -json -blocks <n> -request-file <path>` and `arbot transfers -json -in -blocks <n> -request-file <path>`, with `<n>` as in Every Case.
+6. **Token flows**, if the case turns on what moved between the Safe and a target: `arbot links -json -request-file <path> <target>`, as in step 4 of `evidence-value-recipient.md`: the default range is the last 100,000 blocks, and a larger `-blocks` only if the case turns on an older link.
 
 Record:
 
