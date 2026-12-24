@@ -56,6 +56,46 @@ func openSafe(ctx context.Context, e *env, requestFile string) (*safeRef, error)
 	return s, nil
 }
 
+// chainRef is a chain to read as of the proposal of a request, which can be
+// another chain than the Safe's, such as a bridge's destination.
+type chainRef struct {
+	ChainID uint64
+	// Block is the last block of the chain before the proposal time: the request's
+	// Safe block on the Safe's chain, its Ethereum block on Ethereum Mainnet, and
+	// otherwise the block that a search for that time finds.
+	Block uint64
+	// Other is whether the chain isn't the Safe's chain, where the Safe's address
+	// is another account, if any.
+	Other bool
+	eth   *ethrpc.Client
+}
+
+// chain returns the chain with the given ID, as of the proposal of the Safe's
+// request, or the Safe's chain if chainID is zero.
+func (s *safeRef) chain(ctx context.Context, e *env, chainID uint64) (*chainRef, error) {
+	if chainID == 0 || chainID == s.ChainID {
+		return &chainRef{ChainID: s.ChainID, Block: s.SafeBlock, eth: s.eth}, nil
+	}
+	eth, err := ethrpc.NewDialer(e.cfg.RPCs)(ctx, chainID)
+	if err != nil {
+		return nil, err
+	}
+	c := &chainRef{ChainID: chainID, Other: true, eth: eth}
+	if p := s.request.Proposal; chainID == ethrpc.Mainnet && p.EthereumBlock != 0 {
+		c.Block = p.EthereumBlock
+		return c, nil
+	}
+	if s.request.Proposal.Time.IsZero() {
+		return nil, fmt.Errorf("the request has no proposal time to find the last block before it on chain %d", chainID)
+	}
+	block, err := eth.SearchBlock(ctx, s.request.Proposal.Time)
+	if err != nil {
+		return nil, fmt.Errorf("chain %d: %w", chainID, err)
+	}
+	c.Block = uint64(block.Number)
+	return c, nil
+}
+
 // scan is a range of a Safe's history that a command reads, as of the proposal
 // of a request: the blocks of the Safe's chain up to the request's Safe block.
 type scan struct {
