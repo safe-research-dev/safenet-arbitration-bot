@@ -1,6 +1,9 @@
 package e2e_test
 
 import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +13,7 @@ import (
 
 	"github.com/safe-research/safenet-arbitration-bot/internal/e2e"
 	"github.com/safe-research/safenet-arbitration-bot/internal/ethrpc"
+	"github.com/safe-research/safenet-arbitration-bot/internal/solabi"
 )
 
 // signaturesOutput is the JSON output of `arbot signatures`.
@@ -208,4 +212,75 @@ func TestSourcify(t *testing.T) {
 		}
 		arbot.Fail(t, 1, "contract-source", "-request-file", path, changed.String())
 	})
+}
+
+// decodeOutput is the part of the JSON output of `arbot decode` that the tests
+// check.
+type decodeOutput struct {
+	Address  ethrpc.Address `json:"address"`
+	Selector ethrpc.Bytes   `json:"selector"`
+	Facet    *struct {
+		Address ethrpc.Address `json:"address"`
+		Status  string         `json:"status"`
+	} `json:"facet"`
+	Function *struct {
+		ABI       string          `json:"abi"`
+		Signature string          `json:"signature"`
+		Args      json.RawMessage `json:"args"`
+	} `json:"function"`
+	Reason string `json:"reason"`
+}
+
+// TestDecode runs `arbot decode` on a call to a diamond of the Mainnet node,
+// whose facetAddress(bytes4) names a facet that Sourcify verified, and on a
+// call to a contract that Sourcify didn't verify.
+func TestDecode(t *testing.T) {
+	t.Parallel()
+	n := e2e.NewTestnet(t)
+	r := n.Propose(nil)
+	if r.Transaction.ChainID.Uint64() != ethrpc.Mainnet {
+		t.Fatalf("Safe transaction is for chain %s, want Ethereum Mainnet", r.Transaction.ChainID)
+	}
+	mainnet := n.Mainnet
+	diamond, facet, unverified := ethrpc.Address{0: 0xd1, 19: 1}, ethrpc.Address{0: 0xfa, 19: 1}, ethrpc.Address{0: 0xc5, 19: 1}
+	// The diamond returns the facet for any call: PUSH20 facet, MSTORE(0), and
+	// RETURN(0, 32).
+	code := append([]byte{0x73}, facet[:]...)
+	mainnet.RPC(nil, "anvil_setCode", diamond, ethrpc.Bytes(append(code, 0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3)))
+	mainnet.RPC(nil, "anvil_setCode", facet, "0x00")
+	mainnet.RPC(nil, "anvil_setCode", unverified, "0x60006000fd")
+	n.ServeSourcify(diamond, `[{"type": "fallback", "stateMutability": "payable"}]`, nil)
+	n.ServeSourcify(facet, `[{"type": "function", "name": "bridge", "stateMutability": "payable", "inputs": [
+		{"name": "data", "type": "tuple", "components": [{"name": "receiver", "type": "address"}, {"name": "destinationChainId", "type": "uint256"}]},
+		{"name": "callData", "type": "bytes"}
+	]}]`, nil)
+	mainnet.MineUntil(n.Header(r.Block).Time().Add(time.Minute))
+
+	arbot := n.Arbot()
+	path := filepath.Join(t.TempDir(), "request.json")
+	if err := os.WriteFile(path, arbot.Run(t, "info", "-json", r.ID.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	receiver := ethrpc.Address{0: 0xe0, 19: 9}
+	data := solabi.Call(solabi.Selector("bridge((address,uint256),bytes)"), solabi.Tuple{receiver, uint64(10)}, []byte{0xab, 0xcd})
+	got := decode[decodeOutput](t, arbot.Run(t, "decode", "-json", "-request-file", path, "-data", ethrpc.Bytes(data).String(), diamond.String()))
+	if got.Address != diamond || got.Selector.String() != "0x"+hex.EncodeToString(data[:4]) || got.Facet == nil || got.Facet.Address != facet || got.Facet.Status != "verified" {
+		t.Errorf("decode of the diamond: got %+v, want the verified facet %s", got, facet)
+	}
+	want := `[{"name":"data","type":"(address,uint256)","value":[{"name":"receiver","type":"address","value":"` + strings.ToLower(receiver.String()) +
+		`"},{"name":"destinationChainId","type":"uint256","value":10}]},{"name":"callData","type":"bytes","value":"0xabcd"}]`
+	var args bytes.Buffer
+	if f := got.Function; f != nil {
+		if err := json.Compact(&args, f.Args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if f := got.Function; f == nil || f.ABI != "facet" || f.Signature != "bridge((address,uint256),bytes)" || args.String() != want {
+		t.Errorf("decode of the diamond: got function %+v, want bridge from the facet with arguments %s", got.Function, want)
+	}
+
+	got = decode[decodeOutput](t, arbot.Run(t, "decode", "-json", "-request-file", path, "-data", "0xa9059cbb", unverified.String()))
+	if got.Function != nil || got.Facet != nil || got.Reason != "unverified" {
+		t.Errorf("decode of an unverified contract that reverts on facetAddress: got %+v, want no function, since it is unverified", got)
+	}
 }

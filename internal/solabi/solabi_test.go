@@ -69,6 +69,20 @@ func TestCallDynamic(t *testing.T) {
 	}
 }
 
+func TestEncodeStaticTuple(t *testing.T) {
+	// A static tuple takes a word of the head for each of its values, so the offset
+	// of a dynamic value after it counts them.
+	got := Encode(Tuple{ethrpc.Address{19: 0xaa}, uint64(1)}, []byte{0xab, 0xcd})
+	want := data(t, `00000000000000000000000000000000000000000000000000000000000000aa
+		0000000000000000000000000000000000000000000000000000000000000001
+		0000000000000000000000000000000000000000000000000000000000000060
+		0000000000000000000000000000000000000000000000000000000000000002
+		abcd000000000000000000000000000000000000000000000000000000000000`)
+	if !bytes.Equal(got, want) {
+		t.Errorf("Encode: got %x, want %x", got, want)
+	}
+}
+
 func TestEncodeAddresses(t *testing.T) {
 	got := Encode([]ethrpc.Address{{19: 0xaa}, {19: 0xbb}}, uint64(7), []ethrpc.Address{})
 	want := data(t, `0000000000000000000000000000000000000000000000000000000000000060

@@ -35,6 +35,7 @@ var commands = map[string]struct {
 	"charter":         {charter, "fetch the Safenet Arbitration Charter"},
 	"events":          {eventsCommand, "list the events that a transaction logged, on the Safe's chain of a Safenet request"},
 	"executions":      {executionsCommand, "list the Safe transactions that the Safe of a Safenet request executed"},
+	"decode":          {decodeCommand, "decode a call on the Safe's chain of a Safenet request with the ABI that Sourcify verified"},
 	"contract-source": {contractSourceCommand, "print the source code of a contract on the Safe's chain of a Safenet request"},
 	"classify":        {classify, "classify a Safenet request with deterministic Charter checks"},
 	"index":           {indexCommand, "index the arbitrator's rulings into the rulings corpus"},
