@@ -40,10 +40,14 @@ type Lookup struct {
 	Source *Record `json:"source"`
 }
 
-// Record is the record of a contract in Sourcify.
+// Record is the record of a contract in Sourcify, or in another service that
+// package etherscan looks it up in, which leaves out what it doesn't have.
 type Record struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
+	// Page is the public page of the contract, if URL isn't one that shows the
+	// record.
+	Page string `json:"page,omitempty"`
 	// ObservedAt is when the record was fetched.
 	ObservedAt time.Time `json:"observedAt"`
 	// The other fields are empty for a contract that Sourcify hasn't verified. See
@@ -53,6 +57,9 @@ type Record struct {
 	VerifiedAt   *time.Time `json:"verifiedAt,omitempty"`
 	Contract     string     `json:"contract,omitempty"`
 	Compiler     string     `json:"compiler,omitempty"`
+	// SimilarMatch is the address of the contract with similar code whose sources
+	// Etherscan shows for this one, if any.
+	SimilarMatch string `json:"similarMatch,omitempty"`
 }
 
 // Fetch looks up the contract at address on the chain with the given ID, whose
