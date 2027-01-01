@@ -35,6 +35,13 @@ type Config struct {
 	// from, such as "https://sourcify.dev/server". If empty, Sourcify's public
 	// server is used.
 	Sourcify string `json:"sourcify"`
+	// Etherscan is the URL to fetch Etherscan's verified contracts from: of an MCP
+	// server, such as "https://mcp-keyless.etherscan.io/mcp", or if EtherscanAPIKey
+	// is set, of the API, such as "https://api.etherscan.io/v2/api". If empty,
+	// Etherscan's public MCP server, which needs no key, or its API is used.
+	Etherscan string `json:"etherscan"`
+	// EtherscanAPIKey is the key for Etherscan's API, if any.
+	EtherscanAPIKey string `json:"etherscanApiKey"`
 	// Consensus is the address of the Consensus contract on Gnosis Chain that the
 	// oracle's transaction proposals come from. If zero, the default deployment is
 	// used.

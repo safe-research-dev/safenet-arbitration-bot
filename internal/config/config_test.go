@@ -130,6 +130,8 @@ func TestLoadSettings(t *testing.T) {
 		"ipfs": "https://ipfs.example",
 		"txServices": {"1": "https://tx-service.example/eth"},
 		"sourcify": "https://sourcify.example/server",
+		"etherscan": "https://etherscan.example/api",
+		"etherscanApiKey": "key",
 		"consensus": "0x00000000000000000000000000000000000000aa",
 		"oracle": "0x00000000000000000000000000000000000000bb"
 	}`)
@@ -143,10 +145,13 @@ func TestLoadSettings(t *testing.T) {
 		IPFS:       "https://ipfs.example",
 		TxServices: map[uint64]string{1: "https://tx-service.example/eth"},
 		Sourcify:   "https://sourcify.example/server",
-		Consensus:  ethrpc.Address{19: 0xaa},
-		Oracle:     ethrpc.Address{19: 0xbb},
+		Etherscan:  "https://etherscan.example/api",
+
+		EtherscanAPIKey: "key",
+		Consensus:       ethrpc.Address{19: 0xaa},
+		Oracle:          ethrpc.Address{19: 0xbb},
 	}
-	if !maps.Equal(config.RPCs, want.RPCs) || !maps.Equal(config.TxServices, want.TxServices) || config.IPFS != want.IPFS || config.Sourcify != want.Sourcify || config.Oracle != want.Oracle || config.Consensus != want.Consensus {
+	if !maps.Equal(config.RPCs, want.RPCs) || !maps.Equal(config.TxServices, want.TxServices) || config.IPFS != want.IPFS || config.Sourcify != want.Sourcify || config.Etherscan != want.Etherscan || config.EtherscanAPIKey != want.EtherscanAPIKey || config.Oracle != want.Oracle || config.Consensus != want.Consensus {
 		t.Errorf("Load: got %+v, want %+v", config, want)
 	}
 }

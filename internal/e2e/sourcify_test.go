@@ -1,6 +1,10 @@
 package e2e_test
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,6 +47,93 @@ type signaturesOutput struct {
 	} `json:"receive"`
 }
 
+// TestContractSourceFromEtherscan runs `arbot contract-source -from etherscan`
+// on contracts that Etherscan did and didn't verify, on an account without
+// code, and on a contract whose code changed after the proposal.
+func TestContractSourceFromEtherscan(t *testing.T) {
+	t.Parallel()
+	n := e2e.NewTestnet(t)
+	r := n.Propose(nil)
+	mainnet, a := n.Mainnet, n.Artifacts
+	changed := ethrpc.Address{0: 0xc4, 19: 1}
+	mainnet.RPC(nil, "anvil_setCode", changed, "0x60006000fd")
+	mainnet.MineUntil(n.Header(r.Block).Time())
+	mainnet.RPC(nil, "anvil_setCode", changed, "0x00")
+	mainnet.MineUntil(n.Header(r.Block).Time().Add(time.Minute))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Params struct {
+				Arguments struct {
+					Address ethrpc.Address `json:"address"`
+				} `json:"arguments"`
+			} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		record := map[string]string{"SourceCode": "", "ABI": "Contract source code not verified"}
+		if request.Params.Arguments.Address == a.SafeSingleton {
+			record = map[string]string{
+				"SourceCode":   "contract GnosisSafe {}",
+				"ABI":          "[]",
+				"ContractName": "GnosisSafe", "CompilerVersion": "v0.7.6+commit.7338295f",
+				"SimilarMatch": "0x1234",
+			}
+		}
+		text, _ := json.Marshal(map[string]any{"ok": true, "status": "1", "result": []any{record}})
+		response, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{
+			"content": []any{map[string]string{"type": "text", "text": string(text)}},
+		}})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "event: message\ndata: %s\n\n", response)
+	}))
+	t.Cleanup(server.Close)
+
+	arbot := n.Arbot().WithEtherscan(t, server.URL)
+	path := filepath.Join(t.TempDir(), "request.json")
+	if err := os.WriteFile(path, arbot.Run(t, "info", "-json", r.ID.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	source := func(address ethrpc.Address) contractSourceOutput {
+		return decode[contractSourceOutput](t, arbot.Run(t, "contract-source", "-from", "etherscan", "-json", "-request-file", path, address.String()))
+	}
+
+	page := "https://etherscan.io/address/" + a.SafeSingleton.String() + "#code"
+	got := source(a.SafeSingleton)
+	if s := got.Source; got.Status != "verified" || s == nil || s.Name != "etherscan" || s.URL != server.URL || s.Page != page ||
+		s.Contract != "GnosisSafe" || s.SimilarMatch != "0x1234" {
+		t.Errorf("got %+v with source %+v", got, s)
+	}
+	if len(got.Files) != 1 || got.Files[0].Path != "GnosisSafe.sol" || got.Files[0].Content != "contract GnosisSafe {}" {
+		t.Errorf("got files %+v", got.Files)
+	}
+	text := string(arbot.Run(t, "contract-source", "-from", "etherscan", "-request-file", path, a.SafeSingleton.String()))
+	for _, line := range []string{
+		"  Page      " + page + "\n",
+		"  Contract  \"GnosisSafe\", compiled with \"v0.7.6+commit.7338295f\"\n",
+		"  Similar   the sources are those of \"0x1234\"\n",
+		"\n==> GnosisSafe.sol <==\ncontract GnosisSafe {}\n",
+	} {
+		if !strings.Contains(text, line) {
+			t.Errorf("output has no %q:\n%s", line, text)
+		}
+	}
+
+	if got := source(a.SafeL2Singleton); got.Status != "unverified" || got.Files != nil || got.Source == nil || got.Source.Page == "" {
+		t.Errorf("unverified: got %+v with source %+v", got, got.Source)
+	}
+	if got := source(ethrpc.Address{0: 0xe0, 19: 1}); got.Status != "no-code" || got.Files == nil || got.Source != nil {
+		t.Errorf("no code: got %+v", got)
+	}
+	stderr := arbot.Fail(t, 1, "contract-source", "-from", "etherscan", "-request-file", path, changed.String())
+	if !strings.Contains(string(stderr), "changed after the Safe block") {
+		t.Errorf("changed code: got error %s", stderr)
+	}
+	arbot.Fail(t, 2, "contract-source", "-from", "other", "-request-file", path, a.SafeSingleton.String())
+}
+
 // singletonSources are source files that the Sourcify server has for the Safe
 // 1.3.0 singleton, one of which hides what it says with a bidirectional text
 // control and clears the terminal.
@@ -58,9 +149,12 @@ type contractSourceOutput struct {
 	Address   ethrpc.Address `json:"address"`
 	Status    string         `json:"status"`
 	Source    *struct {
-		URL      string `json:"url"`
-		Match    string `json:"match"`
-		Contract string `json:"contract"`
+		Name         string `json:"name"`
+		URL          string `json:"url"`
+		Page         string `json:"page"`
+		Match        string `json:"match"`
+		Contract     string `json:"contract"`
+		SimilarMatch string `json:"similarMatch"`
 	} `json:"source"`
 	Files []struct {
 		Path    string `json:"path"`

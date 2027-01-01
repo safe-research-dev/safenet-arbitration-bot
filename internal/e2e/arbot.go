@@ -60,6 +60,21 @@ func newArbot(tb testing.TB, gateway, sourcify string, nodes ...*Anvil) *Arbot {
 // Transaction Service at the base URL url for the chain with the ID chainID.
 func (a *Arbot) WithTxService(tb testing.TB, chainID uint64, url string) *Arbot {
 	tb.Helper()
+	return a.with(tb, func(config map[string]any) {
+		config["txServices"].(map[string]any)[strconv.FormatUint(chainID, 10)] = url
+	})
+}
+
+// WithEtherscan returns an Arbot configured like a, but with Etherscan's MCP
+// server at url.
+func (a *Arbot) WithEtherscan(tb testing.TB, url string) *Arbot {
+	tb.Helper()
+	return a.with(tb, func(config map[string]any) { config["etherscan"] = url })
+}
+
+// with returns an Arbot whose configuration is that of a, changed by change.
+func (a *Arbot) with(tb testing.TB, change func(config map[string]any)) *Arbot {
+	tb.Helper()
 	data, err := os.ReadFile(a.config)
 	if err != nil {
 		tb.Fatal(err)
@@ -68,7 +83,7 @@ func (a *Arbot) WithTxService(tb testing.TB, chainID uint64, url string) *Arbot 
 	if err := json.Unmarshal(data, &config); err != nil {
 		tb.Fatal(err)
 	}
-	config["txServices"].(map[string]any)[strconv.FormatUint(chainID, 10)] = url
+	change(config)
 	if data, err = json.Marshal(config); err != nil {
 		tb.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/safe-research/safenet-arbitration-bot/internal/etherscan"
 	"github.com/safe-research/safenet-arbitration-bot/internal/ethrpc"
 	"github.com/safe-research/safenet-arbitration-bot/internal/sourcify"
 )
@@ -30,6 +32,7 @@ func contractSourceCommand(ctx context.Context, e *env, args []string) error {
 	asJSON := flags.Bool("json", false, "write the source files as JSON")
 	requestFile := flags.String("request-file", "", "read the Safe's chain and block from the request in the JSON file at `path`, as written by arbot info -json")
 	only := flags.String("file", "", "print only the source file with the path `file` in the compilation, such as contracts/Safe.sol")
+	from := flags.String("from", "sourcify", "fetch the source files from `service`: sourcify or etherscan")
 	flags.Usage = func() {
 		out := flags.Output()
 		fmt.Fprintf(out, "Usage: %s contract-source [flags] -request-file <path> <address>\n\n", e.progname)
@@ -40,6 +43,11 @@ func contractSourceCommand(ctx context.Context, e *env, args []string) error {
 		fmt.Fprintf(out, "Sourcify verified is the account's code as of the request's Safe block. The status is \"verified\",\n")
 		fmt.Fprintf(out, "\"unverified\" for a contract that Sourcify hasn't verified, whose sources are unknown, or \"no-code\"\n")
 		fmt.Fprintf(out, "for an account without code at the block, which has none.\n\n")
+		fmt.Fprintf(out, "With -from etherscan, it reports Etherscan's record instead, also an offchain source, with the page\n")
+		fmt.Fprintf(out, "that shows it. Etherscan doesn't say which code it verified, how well the code matched, or when, so\n")
+		fmt.Fprintf(out, "none of that is reported or checked, except that it fails if the account's code at the latest block\n")
+		fmt.Fprintf(out, "isn't its code as of the Safe block. If Etherscan shows the sources of another contract with similar\n")
+		fmt.Fprintf(out, "code, it reports that contract. \"unverified\" then means that Etherscan hasn't verified it.\n\n")
 		fmt.Fprintf(out, "A proxy's sources are only the proxy's own, and its implementation, such as a Safe's singleton,\n")
 		fmt.Fprintf(out, "which arbot safe shows, has sources of its own. The text output prints each file after a\n")
 		fmt.Fprintf(out, "\"==> <path> <==\" line, with the characters that a terminal doesn't print, such as escape sequences\n")
@@ -49,6 +57,9 @@ func contractSourceCommand(ctx context.Context, e *env, args []string) error {
 	}
 	if err := parse(flags, args, 1); err != nil {
 		return err
+	}
+	if *from != "sourcify" && *from != "etherscan" {
+		return usageError(fmt.Sprintf("-from %q: want sourcify or etherscan", *from))
 	}
 	address, err := ethrpc.ParseAddress(flags.Arg(0))
 	if err != nil {
@@ -63,8 +74,7 @@ func contractSourceCommand(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	repo := sourcify.NewClient(cmp.Or(e.cfg.Sourcify, sourcify.DefaultURL))
-	lookup, contract, err := sourcify.Fetch(ctx, repo, safe.ChainID, address, code, sourcify.Sources)
+	lookup, sources, err := fetchSources(ctx, e, safe, *from, address, code)
 	if err != nil {
 		return err
 	}
@@ -74,7 +84,7 @@ func contractSourceCommand(ctx context.Context, e *env, args []string) error {
 		report.Files = []sourcify.File{}
 	case sourcify.Verified:
 		report.Files = []sourcify.File{}
-		for _, f := range contract.Sources {
+		for _, f := range sources {
 			if *only == "" || f.Path == *only {
 				report.Files = append(report.Files, f)
 			}
@@ -97,15 +107,55 @@ func contractSourceCommand(ctx context.Context, e *env, args []string) error {
 	return nil
 }
 
-// writeLookup prints the lookup of a contract in Sourcify.
+// fetchSources looks up the contract at address on the Safe's chain, whose code
+// at the Safe block is code, in the service from, and returns its source files,
+// if it is verified.
+func fetchSources(ctx context.Context, e *env, safe *safeRef, from string, address ethrpc.Address, code ethrpc.Bytes) (*sourcify.Lookup, []sourcify.File, error) {
+	if from == "etherscan" {
+		// Etherscan's record is of the contract as it is now, as far as it says.
+		block, err := safe.eth.BlockNumber(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		latest, err := safe.eth.GetCode(ctx, address, block)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !bytes.Equal(latest, code) {
+			return nil, nil, fmt.Errorf("the code of %s changed after the Safe block, so Etherscan's record may not be of its code at the block", address)
+		}
+		client := etherscan.NewClient(e.cfg.Etherscan, e.cfg.EtherscanAPIKey)
+		lookup, contract, err := etherscan.Fetch(ctx, client, safe.ChainID, address, code)
+		if contract == nil {
+			return lookup, nil, err
+		}
+		return lookup, contract.Sources, err
+	}
+	repo := sourcify.NewClient(cmp.Or(e.cfg.Sourcify, sourcify.DefaultURL))
+	lookup, contract, err := sourcify.Fetch(ctx, repo, safe.ChainID, address, code, sourcify.Sources)
+	if contract == nil {
+		return lookup, nil, err
+	}
+	return lookup, contract.Sources, err
+}
+
+// writeLookup prints the lookup of a contract in Sourcify or Etherscan.
 func writeLookup(e *env, chainID, safeBlock uint64, lookup *sourcify.Lookup) {
 	fmt.Fprintf(e.stdout, "Contract %s on chain %d, as of block %d\n", lookup.Address, chainID, safeBlock)
 	fmt.Fprintf(e.stdout, "  Code      %s (%d bytes)\n", lookup.CodeHash, lookup.CodeSize)
 	fmt.Fprintf(e.stdout, "  Status    %s\n", lookup.Status)
 	if s := lookup.Source; s != nil {
 		fmt.Fprintf(e.stdout, "  Source    %s, observed %s\n", s.URL, s.ObservedAt.Format(time.RFC3339))
-		if s.VerifiedAt != nil {
+		if s.Page != "" {
+			fmt.Fprintf(e.stdout, "  Page      %s\n", s.Page)
+		}
+		if lookup.Status == sourcify.Verified {
 			fmt.Fprintf(e.stdout, "  Contract  %q, compiled with %q\n", s.Contract, s.Compiler)
+		}
+		if s.SimilarMatch != "" {
+			fmt.Fprintf(e.stdout, "  Similar   the sources are those of %q\n", s.SimilarMatch)
+		}
+		if s.VerifiedAt != nil {
 			fmt.Fprintf(e.stdout, "  Match     %s, runtime %s, verified %s\n", s.Match, cmp.Or(s.RuntimeMatch, "no match"), s.VerifiedAt.Format(time.RFC3339))
 		}
 	}
